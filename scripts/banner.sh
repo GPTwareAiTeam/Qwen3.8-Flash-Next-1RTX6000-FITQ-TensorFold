@@ -11,7 +11,7 @@ banner() {
   [[ -t 1 ]] || { c1=; c2=; r=; }
   printf '%s  ███████╗██╗████████╗ ██████╗ %s\n' "$c2" "$r"
   printf '%s  ██╔════╝██║╚══██╔══╝██╔═══██╗%s  %sTensorFold 1.3.7 · FITQ%s\n' "$c2" "$r" "$c1" "$r"
-  printf '%s  █████╗  ██║   ██║   ██║   ██║%s  %sby GPTware · FITQ & TensorFold by Morrowmake%s\n' "$c2" "$r" "$c1" "$r"
+  printf '%s  █████╗  ██║   ██║   ██║   ██║%s  %sby GPTware · built on FITQ and TensorFold%s\n' "$c2" "$r" "$c1" "$r"
   printf '%s  ██╔══╝  ██║   ██║   ██║▄▄ ██║%s\n' "$c2" "$r"
   printf '%s  ██║     ██║   ██║   ╚██████╔╝%s\n' "$c2" "$r"
   printf '%s  ╚═╝     ╚═╝   ╚═╝    ╚══▀▀═╝ %s\n' "$c2" "$r"
