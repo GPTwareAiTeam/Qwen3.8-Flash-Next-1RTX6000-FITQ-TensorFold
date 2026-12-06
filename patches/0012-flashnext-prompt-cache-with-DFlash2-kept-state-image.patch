@@ -1,0 +1,65 @@
+From d40eec411c572dc32cea8c450fd2332aeeac96bf Mon Sep 17 00:00:00 2001
+From: GPTware <281228500+GPTwareAI@users.noreply.github.com>
+Date: Sat, 5 Dec 2026 09:50:30 -0500
+Subject: [PATCH 02/16] flashnext prompt cache with DFlash2: kept-state
+ image/probe/blank use keepsHead (no MTP head rows under DFlash2) -> fixes
+ ProbeUnmarked
+
+---
+ zig/src/families/flashnext/cuda_disk.zig | 15 +++++++++++----
+ 1 file changed, 11 insertions(+), 4 deletions(-)
+
+diff --git a/zig/src/families/flashnext/cuda_disk.zig b/zig/src/families/flashnext/cuda_disk.zig
+index 5a83050..1a03e4e 100644
+--- a/zig/src/families/flashnext/cuda_disk.zig
++++ b/zig/src/families/flashnext/cuda_disk.zig
+@@ -61,6 +61,13 @@ pub fn View(comptime F: type) type {
+             return h.bytes[0..snap.used(st)];
+         }
+ 
++        /// Whether kept states carry the MTP head's cache rows: the head drafts and DFlash2 does not (DFlash2 streams
++        /// keep no head rows; cuda_lanes_snap.zig keepsHead), so the image, the probe and blank agree with save.
++        fn keepsHead(c: *const Target) bool {
++            const dflash = if (comptime @hasField(Target, "dflash")) c.dflash != null else false;
++            return c.head != null and !dflash;
++        }
++
+         pub fn drafts(c: *const Target) bool {
+             return c.head != null;
+         }
+@@ -81,7 +88,7 @@ pub fn View(comptime F: type) type {
+         }
+ 
+         pub fn parts(c: *const Target, at: u32, out: *std.ArrayList(rows.image.Part), a: Allocator) !void {
+-            try body(at, c.head != null, out, a);
++            try body(at, keepsHead(c), out, a);
+         }
+ 
+         pub fn save(c: *Target, s: *lanes.Stream, at: u32) !*State {
+@@ -94,7 +101,7 @@ pub fn View(comptime F: type) type {
+ 
+         /// A buffer for `at` tokens (plus the head's rows if drafting), in pinned host memory if the cache is there.
+         pub fn blank(c: *Target, at: u32) !*State {
+-            const head = c.head != null;
++            const head = keepsHead(c);
+             const st = try c.gpa.create(snap.Snap);
+             errdefer c.gpa.destroy(st);
+             const n = snap.bytes(at, head, .full);
+@@ -105,12 +112,12 @@ pub fn View(comptime F: type) type {
+ 
+         /// A state from a stream that did not draft lacks the head's rows this server's parts name: it stays off disk.
+         pub fn whole(c: *const Target, st: *const State) bool {
+-            return st.head == (c.head != null) and st.rank_id == 0 and st.heads.eql(.full);
++            return st.head == keepsHead(c) and st.rank_id == 0 and st.heads.eql(.full);
+         }
+ 
+         /// What else the states depend on: 1 when the MTP head's rows are in them, plus 2 under --kv-cache fp8.
+         pub fn facts(c: *const Target) [1]u64 {
+-            return .{@intFromBool(c.head != null) | @as(u64, @intFromBool(@import("cuda_prompt.zig").kv8)) << 1};
++            return .{@intFromBool(keepsHead(c)) | @as(u64, @intFromBool(@import("cuda_prompt.zig").kv8)) << 1};
+         }
+ 
+         /// The native key extends with policyOf under this domain (native/cuda_disk.zig keptKey).
+-- 
+2.43.0
+

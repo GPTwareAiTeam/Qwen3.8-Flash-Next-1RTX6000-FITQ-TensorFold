@@ -1,0 +1,457 @@
+{
+ "label": "v3",
+ "score": 50,
+ "n": 50,
+ "rows": [
+  {
+   "question": "What is 2 + 2? Reply with only the number.",
+   "expected": "4",
+   "answer": "\n\n4",
+   "normalized": "4",
+   "correct": true,
+   "finish_reason": "stop",
+   "reasoning_chars": 114
+  },
+  {
+   "question": "What is 7 \u00d7 8? Reply with only the number.",
+   "expected": "56",
+   "answer": "\n\n56",
+   "normalized": "56",
+   "correct": true,
+   "finish_reason": "stop",
+   "reasoning_chars": 115
+  },
+  {
+   "question": "What is 17 \u00d7 23? Reply with only the number.",
+   "expected": "391",
+   "answer": "\n\n391",
+   "normalized": "391",
+   "correct": true,
+   "finish_reason": "stop",
+   "reasoning_chars": 113
+  },
+  {
+   "question": "What is 13 squared? Reply with only the number.",
+   "expected": "169",
+   "answer": "\n\n169",
+   "normalized": "169",
+   "correct": true,
+   "finish_reason": "stop",
+   "reasoning_chars": 122
+  },
+  {
+   "question": "What is 144 divided by 12? Reply with only the number.",
+   "expected": "12",
+   "answer": "\n\n12",
+   "normalized": "12",
+   "correct": true,
+   "finish_reason": "stop",
+   "reasoning_chars": 150
+  },
+  {
+   "question": "What is 2 to the power of 10? Reply with only the number.",
+   "expected": "1024",
+   "answer": "\n\n1024",
+   "normalized": "1024",
+   "correct": true,
+   "finish_reason": "stop",
+   "reasoning_chars": 133
+  },
+  {
+   "question": "What is 37 + 48? Reply with only the number.",
+   "expected": "85",
+   "answer": "\n\n85",
+   "normalized": "85",
+   "correct": true,
+   "finish_reason": "stop",
+   "reasoning_chars": 119
+  },
+  {
+   "question": "What is 91 \u2212 57? Reply with only the number.",
+   "expected": "34",
+   "answer": "\n\n34",
+   "normalized": "34",
+   "correct": true,
+   "finish_reason": "stop",
+   "reasoning_chars": 130
+  },
+  {
+   "question": "What is the square root of 225? Reply with only the number.",
+   "expected": "15",
+   "answer": "\n\n15",
+   "normalized": "15",
+   "correct": true,
+   "finish_reason": "stop",
+   "reasoning_chars": 165
+  },
+  {
+   "question": "What is 5 factorial (5!)? Reply with only the number.",
+   "expected": "120",
+   "answer": "\n\n120",
+   "normalized": "120",
+   "correct": true,
+   "finish_reason": "stop",
+   "reasoning_chars": 145
+  },
+  {
+   "question": "What is 1000 \u2212 1? Reply with only the number.",
+   "expected": "999",
+   "answer": "\n\n999",
+   "normalized": "999",
+   "correct": true,
+   "finish_reason": "stop",
+   "reasoning_chars": 115
+  },
+  {
+   "question": "What is 25% of 80? Reply with only the number.",
+   "expected": "20",
+   "answer": "\n\n20",
+   "normalized": "20",
+   "correct": true,
+   "finish_reason": "stop",
+   "reasoning_chars": 130
+  },
+  {
+   "question": "What is the capital of France? Reply with only the word.",
+   "expected": "Paris",
+   "answer": "\n\nParis",
+   "normalized": "Paris",
+   "correct": true,
+   "finish_reason": "stop",
+   "reasoning_chars": 122
+  },
+  {
+   "question": "What is the capital of Japan? Reply with only the word.",
+   "expected": "Tokyo",
+   "answer": "\n\nTokyo",
+   "normalized": "Tokyo",
+   "correct": true,
+   "finish_reason": "stop",
+   "reasoning_chars": 131
+  },
+  {
+   "question": "What is the capital of Brazil? Reply with only the word.",
+   "expected": "Bras\u00edlia",
+   "answer": "\n\nBras\u00edlia",
+   "normalized": "Bras\u00edlia",
+   "correct": true,
+   "finish_reason": "stop",
+   "reasoning_chars": 226
+  },
+  {
+   "question": "What is the capital of Canada? Reply with only the word.",
+   "expected": "Ottawa",
+   "answer": "\n\nOttawa",
+   "normalized": "Ottawa",
+   "correct": true,
+   "finish_reason": "stop",
+   "reasoning_chars": 151
+  },
+  {
+   "question": "What is the capital of Australia? Reply with only the word.",
+   "expected": "Canberra",
+   "answer": "\n\nCanberra",
+   "normalized": "Canberra",
+   "correct": true,
+   "finish_reason": "stop",
+   "reasoning_chars": 152
+  },
+  {
+   "question": "What is the capital of Germany? Reply with only the word.",
+   "expected": "Berlin",
+   "answer": "\n\nBerlin",
+   "normalized": "Berlin",
+   "correct": true,
+   "finish_reason": "stop",
+   "reasoning_chars": 147
+  },
+  {
+   "question": "What is the capital of Egypt? Reply with only the word.",
+   "expected": "Cairo",
+   "answer": "\n\nCairo",
+   "normalized": "Cairo",
+   "correct": true,
+   "finish_reason": "stop",
+   "reasoning_chars": 149
+  },
+  {
+   "question": "What is the capital of Kenya? Reply with only the word.",
+   "expected": "Nairobi",
+   "answer": "\n\nNairobi",
+   "normalized": "Nairobi",
+   "correct": true,
+   "finish_reason": "stop",
+   "reasoning_chars": 140
+  },
+  {
+   "question": "What is the chemical symbol for gold? Reply with only the symbol.",
+   "expected": "Au",
+   "answer": "\n\nAu",
+   "normalized": "Au",
+   "correct": true,
+   "finish_reason": "stop",
+   "reasoning_chars": 156
+  },
+  {
+   "question": "What is the chemical symbol for silver? Reply with only the symbol.",
+   "expected": "Ag",
+   "answer": "\n\nAg",
+   "normalized": "Ag",
+   "correct": true,
+   "finish_reason": "stop",
+   "reasoning_chars": 159
+  },
+  {
+   "question": "What is the chemical symbol for sodium? Reply with only the symbol.",
+   "expected": "Na",
+   "answer": "\n\nNa",
+   "normalized": "Na",
+   "correct": true,
+   "finish_reason": "stop",
+   "reasoning_chars": 159
+  },
+  {
+   "question": "What is the chemical symbol for iron? Reply with only the symbol.",
+   "expected": "Fe",
+   "answer": "\n\nFe",
+   "normalized": "Fe",
+   "correct": true,
+   "finish_reason": "stop",
+   "reasoning_chars": 156
+  },
+  {
+   "question": "What is the atomic number of carbon? Reply with only the number.",
+   "expected": "6",
+   "answer": "\n\n6",
+   "normalized": "6",
+   "correct": true,
+   "finish_reason": "stop",
+   "reasoning_chars": 168
+  },
+  {
+   "question": "What is the atomic number of oxygen? Reply with only the number.",
+   "expected": "8",
+   "answer": "\n\n8",
+   "normalized": "8",
+   "correct": true,
+   "finish_reason": "stop",
+   "reasoning_chars": 163
+  },
+  {
+   "question": "How many hydrogen atoms are in one molecule of water? Reply with only the number.",
+   "expected": "2",
+   "answer": "\n\n2",
+   "normalized": "2",
+   "correct": true,
+   "finish_reason": "stop",
+   "reasoning_chars": 199
+  },
+  {
+   "question": "Which noble gas has the chemical symbol Ne? Reply with only the word.",
+   "expected": "Neon",
+   "answer": "\n\nNeon",
+   "normalized": "Neon",
+   "correct": true,
+   "finish_reason": "stop",
+   "reasoning_chars": 172
+  },
+  {
+   "question": "What is the decimal number 5 written in binary? Reply with only the number.",
+   "expected": "101",
+   "answer": "\n\n101",
+   "normalized": "101",
+   "correct": true,
+   "finish_reason": "stop",
+   "reasoning_chars": 167
+  },
+  {
+   "question": "What is the decimal number 255 written in hexadecimal, using uppercase letters? Reply with only the hexadecimal digits, without a prefix.",
+   "expected": "FF",
+   "answer": "\n\nFF",
+   "normalized": "FF",
+   "correct": true,
+   "finish_reason": "stop",
+   "reasoning_chars": 123
+  },
+  {
+   "question": "What is the binary number 1010 in decimal? Reply with only the number.",
+   "expected": "10",
+   "answer": "\n\n10",
+   "normalized": "10",
+   "correct": true,
+   "finish_reason": "stop",
+   "reasoning_chars": 164
+  },
+  {
+   "question": "What is the hexadecimal number 1F in decimal? Reply with only the number.",
+   "expected": "31",
+   "answer": "\n\n31",
+   "normalized": "31",
+   "correct": true,
+   "finish_reason": "stop",
+   "reasoning_chars": 110
+  },
+  {
+   "question": "What is the decimal number 8 written in octal? Reply with only the number.",
+   "expected": "10",
+   "answer": "\n\n10",
+   "normalized": "10",
+   "correct": true,
+   "finish_reason": "stop",
+   "reasoning_chars": 168
+  },
+  {
+   "question": "How many bits are in one byte? Reply with only the number.",
+   "expected": "8",
+   "answer": "\n\n8",
+   "normalized": "8",
+   "correct": true,
+   "finish_reason": "stop",
+   "reasoning_chars": 144
+  },
+  {
+   "question": "What does len('abc') return in Python? Reply with only the number.",
+   "expected": "3",
+   "answer": "\n\n3",
+   "normalized": "3",
+   "correct": true,
+   "finish_reason": "stop",
+   "reasoning_chars": 158
+  },
+  {
+   "question": "What does sum(range(10)) return in Python? Reply with only the number.",
+   "expected": "45",
+   "answer": "\n\n45",
+   "normalized": "45",
+   "correct": true,
+   "finish_reason": "stop",
+   "reasoning_chars": 179
+  },
+  {
+   "question": "What does 'a' in 'cat' evaluate to in Python? Reply with only True or False.",
+   "expected": "True",
+   "answer": "\n\nTrue",
+   "normalized": "True",
+   "correct": true,
+   "finish_reason": "stop",
+   "reasoning_chars": 331
+  },
+  {
+   "question": "What does 7 // 2 return in Python? Reply with only the number.",
+   "expected": "3",
+   "answer": "\n\n3",
+   "normalized": "3",
+   "correct": true,
+   "finish_reason": "stop",
+   "reasoning_chars": 175
+  },
+  {
+   "question": "What does 7 % 3 return in Python? Reply with only the number.",
+   "expected": "1",
+   "answer": "\n\n1",
+   "normalized": "1",
+   "correct": true,
+   "finish_reason": "stop",
+   "reasoning_chars": 147
+  },
+  {
+   "question": "What does len([1, 2, 3, 4]) return in Python? Reply with only the number.",
+   "expected": "4",
+   "answer": "\n\n4",
+   "normalized": "4",
+   "correct": true,
+   "finish_reason": "stop",
+   "reasoning_chars": 151
+  },
+  {
+   "question": "What does bool(0) return in Python? Reply with only True or False.",
+   "expected": "False",
+   "answer": "\n\nFalse",
+   "normalized": "False",
+   "correct": true,
+   "finish_reason": "stop",
+   "reasoning_chars": 140
+  },
+  {
+   "question": "What does 2 ** 5 return in Python? Reply with only the number.",
+   "expected": "32",
+   "answer": "\n\n32",
+   "normalized": "32",
+   "correct": true,
+   "finish_reason": "stop",
+   "reasoning_chars": 148
+  },
+  {
+   "question": "What does 'ab' * 3 return in Python? Reply with only the resulting string, without quotes.",
+   "expected": "ababab",
+   "answer": "\n\nababab",
+   "normalized": "ababab",
+   "correct": true,
+   "finish_reason": "stop",
+   "reasoning_chars": 166
+  },
+  {
+   "question": "How many metres are in one kilometre? Reply with only the number.",
+   "expected": "1000",
+   "answer": "\n\n1000",
+   "normalized": "1000",
+   "correct": true,
+   "finish_reason": "stop",
+   "reasoning_chars": 137
+  },
+  {
+   "question": "How many centimetres are in one metre? Reply with only the number.",
+   "expected": "100",
+   "answer": "\n\n100",
+   "normalized": "100",
+   "correct": true,
+   "finish_reason": "stop",
+   "reasoning_chars": 146
+  },
+  {
+   "question": "How many grams are in one kilogram? Reply with only the number.",
+   "expected": "1000",
+   "answer": "\n\n1000",
+   "normalized": "1000",
+   "correct": true,
+   "finish_reason": "stop",
+   "reasoning_chars": 135
+  },
+  {
+   "question": "How many seconds are in one minute? Reply with only the number.",
+   "expected": "60",
+   "answer": "\n\n60",
+   "normalized": "60",
+   "correct": true,
+   "finish_reason": "stop",
+   "reasoning_chars": 145
+  },
+  {
+   "question": "How many minutes are in one hour? Reply with only the number.",
+   "expected": "60",
+   "answer": "\n\n60",
+   "normalized": "60",
+   "correct": true,
+   "finish_reason": "stop",
+   "reasoning_chars": 144
+  },
+  {
+   "question": "How many hours are in one day? Reply with only the number.",
+   "expected": "24",
+   "answer": "\n\n24",
+   "normalized": "24",
+   "correct": true,
+   "finish_reason": "stop",
+   "reasoning_chars": 144
+  },
+  {
+   "question": "How many millilitres are in one litre? Reply with only the number.",
+   "expected": "1000",
+   "answer": "\n\n1000",
+   "normalized": "1000",
+   "correct": true,
+   "finish_reason": "stop",
+   "reasoning_chars": 155
+  }
+ ]
+}

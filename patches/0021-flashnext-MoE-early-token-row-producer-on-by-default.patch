@@ -1,0 +1,33 @@
+From bbfe0525734d8dfe5970630e727c9d457381727b Mon Sep 17 00:00:00 2001
+From: GPTware <281228500+GPTwareAI@users.noreply.github.com>
+Date: Sat, 5 Dec 2026 21:16:59 -0500
+Subject: [PATCH 11/16] flashnext: MoE early token-row producer on by default
+ (TF_FLASHNEXT_MOE_EARLY=0 off): +1% c1 with DFlash2 on sm_120, greedy
+ identical
+
+---
+ zig/src/families/flashnext/cuda_moe_native.zig | 7 ++++---
+ 1 file changed, 4 insertions(+), 3 deletions(-)
+
+diff --git a/zig/src/families/flashnext/cuda_moe_native.zig b/zig/src/families/flashnext/cuda_moe_native.zig
+index ba03bba..f8cfedc 100644
+--- a/zig/src/families/flashnext/cuda_moe_native.zig
++++ b/zig/src/families/flashnext/cuda_moe_native.zig
+@@ -77,10 +77,11 @@ pub fn run(self: anytype, native: *const mixed.Owned, n: usize, pairs: usize, pl
+     }
+ }
+ 
+-/// Off by default (measured ~1 % slower at 8 and 16 users with drafting off than the default fused path).
++/// On by default: +1.0 % c1 with DFlash2 drafting on sm_120, c8 even (greedy identical); an earlier ~1 % loss at 8
++/// and 16 users was measured with drafting off. TF_FLASHNEXT_MOE_EARLY=0 turns it off.
+ pub fn earlyOn() bool {
+-    // the startup check refused every malformed value already, so a plain default stands here
+-    return false;
++    const v = @import("std").c.getenv("TF_FLASHNEXT_MOE_EARLY") orelse return true;
++    return !(v[0] == '0' and v[1] == 0);
+ }
+ 
+ /// Before the router: a FITQ layer's token-row producer forked onto the side stream (one GPU, not a prompt fill, earlyO
+-- 
+2.43.0
+

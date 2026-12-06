@@ -1,0 +1,4 @@
+== V3 || FITQ
+identity: text 0/8, tokens 0/8
+KL short: n=16 mean=0.0576 max=0.1920 top-1 agree 15/16
+KL long: n=9 mean=0.0565 max=0.3250 top-1 agree 9/9

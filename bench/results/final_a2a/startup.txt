@@ -1,0 +1,2 @@
+info: flashnext: YaRN factor 2: up to 524288 positions (attention factor 1.0693)
+[tensorfold] CUDA sm_120 device 0 (NVIDIA RTX PRO 6000 Blackwell Max-Q Workstation Edition): model 57.49 GiB; 12 streams at once, 2.34 GiB each at a 131072-token window (fp8 caches), of 33.3 GiB left 

@@ -1,0 +1,80 @@
+From f048132cfcbaff015d19df91286f3bd7dbcf3766 Mon Sep 17 00:00:00 2001
+From: GPTware <281228500+GPTwareAI@users.noreply.github.com>
+Date: Sat, 5 Dec 2026 20:32:14 -0500
+Subject: [PATCH 10/16] HC bf16 dn8: 6 cp.async stages (latency-bound 1-warp
+ CTAs; -6% kernel, +0.5% c1 e2e, greedy identical); TF_FITQ_NARROW=0 switch
+
+---
+ zig/kernels/cuda/flashnext_hc_bf16.cuh             | 4 +++-
+ zig/src/families/flashnext/cuda_fitq_proj_plan.zig | 5 +++--
+ zig/src/families/flashnext/cuda_glue_bf16.zig      | 2 +-
+ zig/src/platform/environment.zig                   | 1 +
+ 4 files changed, 8 insertions(+), 4 deletions(-)
+
+diff --git a/zig/kernels/cuda/flashnext_hc_bf16.cuh b/zig/kernels/cuda/flashnext_hc_bf16.cuh
+index a417a51..3fb6547 100644
+--- a/zig/kernels/cuda/flashnext_hc_bf16.cuh
++++ b/zig/kernels/cuda/flashnext_hc_bf16.cuh
+@@ -20,6 +20,7 @@ constexpr int N8_BYTES = 8 * GS * 2;
+ constexpr int CS = 32; // 128-byte aligned counter stride (32 x u32)
+ constexpr int C_GRP = 0; // 11 per-32-col-group counters [0..10]
+ constexpr int C_MIX = 16; // 80 per-d32-group stream counters [16..95]
++constexpr int DN8_STAGES = 6; // dn8 cp.async stages (cuda_glue_bf16.zig dn8_smem = DN8_STAGES x 3 KiB)
+ 
+ __device__ __forceinline__ unsigned arrive_acq_rel(unsigned* p, unsigned v = 1u) {
+     unsigned old;
+@@ -40,7 +41,8 @@ __device__ __forceinline__ void dn8_body(const __nv_bfloat16* __restrict__ NORM,
+     const int n64 = b8 >> 3, sub8 = b8 & 7, n0 = b8 * 8;
+     const int ndn = has_inj ? NDN : LOW;
+ 
+-    constexpr int BM = 16, STAGES = 4, ROW = GS * 2, CHUNKS = ROW / 16;
++    // 6 stages in flight (cuda_glue_bf16.zig dn8_smem): the one-warp CTAs are latency-bound, 4 left DRAM idle (sm_120 -6%)
++    constexpr int BM = 16, STAGES = DN8_STAGES, ROW = GS * 2, CHUNKS = ROW / 16;
+     constexpr int XBYTES = BM * ROW, WBYTES = N8_BYTES, STAGE = XBYTES + WBYTES;
+     auto stage = [&](int s) { return buf + s * STAGE; };
+     auto load = [&](int s, int g) {
+diff --git a/zig/src/families/flashnext/cuda_fitq_proj_plan.zig b/zig/src/families/flashnext/cuda_fitq_proj_plan.zig
+index abe57a8..8f71098 100644
+--- a/zig/src/families/flashnext/cuda_fitq_proj_plan.zig
++++ b/zig/src/families/flashnext/cuda_fitq_proj_plan.zig
+@@ -22,9 +22,10 @@ pub fn wideSplitOn() bool {
+ }
+ 
+ /// On by default: a decode launch of fewer 128-row blocks than SMs runs the narrow driver (fitq_narrow.cuh, its own
++/// split); TF_FITQ_NARROW=0 keeps the 4-warp driver (hp_1 / u1 on plain8) for them.
+ pub fn narrowOn() bool {
+-    // the startup check refused every malformed value already, so a plain default stands here
+-    return true;
++    const v = std.c.getenv("TF_FITQ_NARROW") orelse return true;
++    return !(v[0] == '0' and v[1] == 0);
+ }
+ 
+ /// The narrow driver's segment for a plain8 launch's 5-16 rows, or null where it is the 1-4-row one.
+diff --git a/zig/src/families/flashnext/cuda_glue_bf16.zig b/zig/src/families/flashnext/cuda_glue_bf16.zig
+index 31c35ce..60ef6ee 100644
+--- a/zig/src/families/flashnext/cuda_glue_bf16.zig
++++ b/zig/src/families/flashnext/cuda_glue_bf16.zig
+@@ -8,7 +8,7 @@ const ints = Glue.ints;
+ 
+ /// Zero-at-rest self-resetting arrival counter buffer: 96 x 128-byte aligned counters (12,288 B).
+ pub const cnt_bytes: usize = 96 * 32 * 4;
+-pub const dn8_smem: u32 = 4 * (16 * 128 + 8 * 128);
++pub const dn8_smem: u32 = 6 * (16 * 128 + 8 * 128); // flashnext_hc_bf16.cuh DN8_STAGES
+ pub const dn16_smem: u32 = 4 * (16 * 128 + 16 * 128);
+ pub const up32_smem: u32 = 4 * (16 * 128 + 32 * 128);
+ 
+diff --git a/zig/src/platform/environment.zig b/zig/src/platform/environment.zig
+index 5553d6a..41c78bc 100644
+--- a/zig/src/platform/environment.zig
++++ b/zig/src/platform/environment.zig
+@@ -93,6 +93,7 @@ const stock_rules = [_]Rule{
+     .{ .name = "TF_QMMF_HALF_BELOW", .scope = .cuda, .kind = .size, .forms = "a whole nonnegative native-size block count (0 disables half tiles)" },
+     .{ .name = "TF_QMMF_HALF_BN", .scope = .cuda, .kind = .flag, .forms = "0 or 1 (1 adds FP4, FP8 and FP8G half tiles below two blocks an SM; default 0)" },
+     .{ .name = "TF_FITQ_U1_MIN_KTS", .scope = .cuda, .kind = .size, .min = 1, .max = 64, .forms = "a whole k-tile count from 1 to 64 (fewest 64-column k-tiles a 1-row plain8 K split keeps; default 3)" },
++    .{ .name = "TF_FITQ_NARROW", .scope = .cuda, .kind = .flag, .forms = "0 or 1 (default 1: decode launches of fewer 128-row blocks than SMs take the 8-warp narrow driver)" },
+     .{ .name = "TF_HY4_MEM_FLOOR_GIB", .scope = .cuda, .kind = .size, .forms = "whole GiB of MemAvailable below which the Hy4-flash CUDA loader stops (default 10)" },
+     // Qwen 3.5 CUDA and HIP settings, read through this table:
+     .{ .name = "TENSORFOLD_MEMORY_RESERVE_GIB", .scope = .cuda, .kind = .real, .forms = "a finite GiB amount (the HIP admission's floor and the memory's size still bound it)" },
+-- 
+2.43.0
+

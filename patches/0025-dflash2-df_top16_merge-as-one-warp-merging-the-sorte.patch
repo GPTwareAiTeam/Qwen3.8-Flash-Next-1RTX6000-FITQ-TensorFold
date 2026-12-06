@@ -1,0 +1,93 @@
+From 773ae8362139155038ee7a0bf06af0aa8425976a Mon Sep 17 00:00:00 2001
+From: GPTware <281228500+GPTwareAI@users.noreply.github.com>
+Date: Sun, 6 Dec 2026 00:02:20 -0500
+Subject: [PATCH 15/16] dflash2: df_top16_merge as one warp merging the sorted
+ chunk heads (19.7 -> 6.7 us, bit-identical)
+
+---
+ zig/kernels/cuda/glm_dflash.cu | 65 ++++++++++++++++++++++++++--------
+ 1 file changed, 50 insertions(+), 15 deletions(-)
+
+diff --git a/zig/kernels/cuda/glm_dflash.cu b/zig/kernels/cuda/glm_dflash.cu
+index db6e6a4..ae57505 100644
+--- a/zig/kernels/cuda/glm_dflash.cu
++++ b/zig/kernels/cuda/glm_dflash.cu
+@@ -382,25 +382,60 @@ extern "C" __global__ void __launch_bounds__(256) df_top16_part(const __nv_bfloa
+     }
+ }
+ 
++// The 16 best of a row's chunk lists in takeBest's order. Each chunk's 16 come sorted by better() (df_top16_part),
++// so while a finite value is left the best remaining is some chunk's head: warp 0 merges heads (two chunks a lane)
++// with a warp argmax a pick. Once only -inf is left it replays takeBest's scan (taken slots read -inf, ids kept).
+ extern "C" __global__ void __launch_bounds__(256) df_top16_merge(const float* __restrict__ pv, const int* __restrict__ pi, int chunks,
+                                                                  int* __restrict__ out) {
+     glm_pdl::enter();
+-    __shared__ float sv[64 * TOP];
+-    __shared__ int si[64 * TOP];
+-    __shared__ float rv[8];
+-    __shared__ int ri[16];
+-    __shared__ float ov[TOP];
+-    __shared__ int oi[TOP];
+-    const int r = blockIdx.x, n = chunks * TOP;
+-    for (int j = threadIdx.x; j < n; j += blockDim.x) {
+-        sv[j] = pv[(long long)r * n + j];
+-        si[j] = pi[(long long)r * n + j];
++    if (threadIdx.x >= 32) return;
++    const int r = blockIdx.x, n = chunks * TOP, lane = threadIdx.x;
++    const float* sv = pv + (long long)r * n;
++    const int* si = pi + (long long)r * n;
++    const int c0 = lane, c1 = lane + 32;
++    int cur0 = 0, cur1 = 0;
++    float ov = 0.f;
++    int oi = 0;
++    for (int t = 0; t < TOP; ++t) {
++        float v0 = -INFINITY, v1 = -INFINITY;
++        int i0 = 0x7fffffff, i1 = 0x7fffffff;
++        if (c0 < chunks && cur0 < TOP) { v0 = sv[c0 * TOP + cur0]; i0 = si[c0 * TOP + cur0]; }
++        if (c1 < chunks && cur1 < TOP) { v1 = sv[c1 * TOP + cur1]; i1 = si[c1 * TOP + cur1]; }
++        const bool use1 = better(v1, i1, v0, i0);
++        float bv = use1 ? v1 : v0;
++        int bi = use1 ? i1 : i0, bs = use1 ? c1 : c0;
++        for (int o = 16; o > 0; o >>= 1) {
++            const float xv = __shfl_xor_sync(0xffffffffu, bv, o);
++            const int xi = __shfl_xor_sync(0xffffffffu, bi, o), xs = __shfl_xor_sync(0xffffffffu, bs, o);
++            if (better(xv, xi, bv, bi) || (xv == bv && xi == bi && xs < bs)) { bv = xv; bi = xi; bs = xs; }
++        }
++        if (bv == -INFINITY) {
++            bv = -INFINITY;
++            bi = 0x7fffffff;
++            for (int h = 0; h < 2; ++h) {
++                const int c = h ? c1 : c0, cur = h ? cur1 : cur0;
++                if (c >= chunks) continue;
++                for (int at = 0; at < TOP; ++at) {
++                    const float xv = at < cur ? -INFINITY : sv[c * TOP + at];
++                    const int xi = si[c * TOP + at];
++                    if (better(xv, xi, bv, bi)) { bv = xv; bi = xi; }
++                }
++            }
++            for (int o = 16; o > 0; o >>= 1) {
++                const float xv = __shfl_xor_sync(0xffffffffu, bv, o);
++                const int xi = __shfl_xor_sync(0xffffffffu, bi, o);
++                if (better(xv, xi, bv, bi)) { bv = xv; bi = xi; }
++            }
++        } else if (bs == c0) {
++            ++cur0;
++        } else if (bs == c1) {
++            ++cur1;
++        }
++        if (lane == t) { ov = bv; oi = bi; }
+     }
+-    __syncthreads();
+-    for (int t = 0; t < TOP; ++t) takeBest(sv, si, n, rv, ri, ov + t, oi + t);
+-    if (threadIdx.x < TOP) {
+-        out[r * 2 * TOP + threadIdx.x] = oi[threadIdx.x];
+-        out[r * 2 * TOP + TOP + threadIdx.x] = __float_as_int(ov[threadIdx.x]);
++    if (lane < TOP) {
++        out[r * 2 * TOP + lane] = oi;
++        out[r * 2 * TOP + TOP + lane] = __float_as_int(ov);
+     }
+ }
+ 
+-- 
+2.43.0
+

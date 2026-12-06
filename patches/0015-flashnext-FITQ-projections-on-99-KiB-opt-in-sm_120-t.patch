@@ -1,0 +1,29 @@
+From 74e888ace77e88b07e773394299854f9d2cf33e2 Mon Sep 17 00:00:00 2001
+From: GPTware <281228500+GPTwareAI@users.noreply.github.com>
+Date: Sat, 5 Dec 2026 11:31:21 -0500
+Subject: [PATCH 05/16] flashnext FITQ projections: on 99 KiB opt-in (sm_120)
+ take the compact prompt kernel instead of chunked decode; prefill 32k
+ 6568->9960 t/s, greedy identical
+
+---
+ zig/src/families/flashnext/cuda_fitq_proj.zig | 4 +++-
+ 1 file changed, 3 insertions(+), 1 deletion(-)
+
+diff --git a/zig/src/families/flashnext/cuda_fitq_proj.zig b/zig/src/families/flashnext/cuda_fitq_proj.zig
+index 81369f6..787700b 100644
+--- a/zig/src/families/flashnext/cuda_fitq_proj.zig
++++ b/zig/src/families/flashnext/cuda_fitq_proj.zig
+@@ -361,7 +361,9 @@ pub const Kit = struct {
+                 if (onceFits(l.blocks, r, kit.k.sms) or tie_once) if (kit.once) |t| return kit.k.promptOnce(s, l.code, l.segs, l.nseg, l.blocks, r, t.ptr, l.k_most);
+                 return kit.k.prompt(s, l.code, l.segs, l.nseg, l.blocks, r);
+             }
+-            // Fallback for GPUs without 144 KiB opt-in shared memory: chunked decode in <= fq.verify_rows steps.
++            // 99 KiB opt-in (sm_120 RTX PRO 6000 / 5090, sm_86): the 66 KiB compact prompt kernel, as the dense path's
++            // execLaunch takes it (fitq_dense.zig); chunked decode only where even that does not fit
++            if (kit.k.promptCompactFits()) return kit.k.promptCompact(s, l.code, l.segs, l.nseg, l.blocks, r);
+             return kit.decodeChunked(s, &l, r);
+         }
+         // 17-64 rows: one launch on the plan's segments, decided before any 1-16-row path of the launch's own (the
+-- 
+2.43.0
+

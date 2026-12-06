@@ -1,0 +1,15 @@
+=== concurrency (512 new tokens, mixed code prompt, median of 3)
+conc=1: agg median= 508.8 t/s (runs [508.2, 508.8, 516.8])  per-stream median=509.0 t/s
+conc=2: agg median= 903.7 t/s (runs [903.7, 913.5, 900.3])  per-stream median=452.1 t/s
+conc=4: agg median=1494.7 t/s (runs [1260.6, 1495.3, 1494.7])  per-stream median=373.9 t/s
+conc=8: agg median=1994.2 t/s (runs [1850.9, 1994.2, 2088.1])  per-stream median=249.5 t/s
+=== prefill ~2048 tokens -> 1 output token (median of 3)
+prose: ptok=1716 wall=   204 ms prefill=  8394 tok/s (runs [198, 204, 206] ms)
+code : ptok=2611 wall=   294 ms prefill=  8874 tok/s (runs [295, 294, 294] ms)
+chat : ptok=1669 wall=   202 ms prefill=  8257 tok/s (runs [204, 202, 202] ms)
+math : ptok=2444 wall=   279 ms prefill=  8771 tok/s (runs [278, 279, 279] ms)
+=== ~128 prompt tokens -> 2048 decode (median of 3)
+prose: ctok=1 wall=0.04s decode=  28.3 t/s acc=0 rej=0 (ctoks [1, 1, 1])
+code : ctok=2048 wall=1.40s decode=1463.0 t/s acc=0 rej=0 (ctoks [2048, 2048, 54])
+chat : ctok=1264 wall=4.81s decode= 262.7 t/s acc=0 rej=0 (ctoks [913, 1264, 2048])
+math : ctok=527 wall=1.48s decode= 357.1 t/s acc=0 rej=0 (ctoks [261, 527, 2048])

@@ -1,0 +1,165 @@
+From c0bda2b05c2c8014d29d5bf4a4f216afebb31692 Mon Sep 17 00:00:00 2001
+From: GPTware <281228500+GPTwareAI@users.noreply.github.com>
+Date: Sat, 5 Dec 2026 06:36:03 -0500
+Subject: [PATCH 01/16] sm120: 1-row plain8 fills the card with K splits
+ (bit-exact); hc_bf16_wbn 640 threads (bit-exact). 123.3->128.1 tok/s c1
+ no-drafts
+
+---
+ zig/kernels/cuda/flashnext_hc_bf16.cuh        | 24 ++++++++++---------
+ zig/src/cuda/fitq_rf.zig                      | 21 +++++++++++++---
+ zig/src/families/flashnext/cuda_glue_bf16.zig |  4 ++--
+ zig/src/platform/environment.zig              |  1 +
+ 4 files changed, 34 insertions(+), 16 deletions(-)
+
+diff --git a/zig/kernels/cuda/flashnext_hc_bf16.cuh b/zig/kernels/cuda/flashnext_hc_bf16.cuh
+index f752190..a417a51 100644
+--- a/zig/kernels/cuda/flashnext_hc_bf16.cuh
++++ b/zig/kernels/cuda/flashnext_hc_bf16.cuh
+@@ -226,14 +226,18 @@ __device__ __forceinline__ void up32_body(const __nv_bfloat16* __restrict__ ACT,
+ 
+ }  // namespace fn_hc_bf16
+ 
+-// Fused writeback + RMSNorm, 1 CTA per (row, stream) = 4*M CTAs x 256t, zero global barriers. wb_mode: 1 = bf16
+-extern "C" __global__ void __launch_bounds__(256, 4) fn_hc_bf16_wbn(
++// Fused writeback + RMSNorm, 1 CTA per (row, stream) = 4*M CTAs x 640t (20 warps, 4 32-column groups each, issued
++// together), zero global barriers. Each warp sum covers the same 32 columns and lane order as a 256-thread chunk
++// walk, so PSS, the norm scale and NORM are bit-identical to it. wb_mode: 1 = bf16
++extern "C" __global__ void __launch_bounds__(640, 1) fn_hc_bf16_wbn(
+     __nv_bfloat16* __restrict__ H, __nv_bfloat16* __restrict__ HOUT, float* __restrict__ PSS,
+     const void* __restrict__ BR, const __nv_bfloat16* __restrict__ INJ,
+     const float* __restrict__ Y, const float* __restrict__ WTS,
+     const float* __restrict__ SCALE, __nv_bfloat16* __restrict__ NORM,
+     long long RS, float eps, int wb_mode, int TOPK, int SLOTS, int WORLD) {
+     using namespace fn_hc_bf16;
++    constexpr int NT = 640, NWARP = NT / 32, GPW = (NC * 8) / NWARP;
++    static_assert(GPW * NWARP == NC * 8, "every 32-column group once");
+     __shared__ __nv_bfloat16 sm_hv[D];
+     __shared__ float sm_red[NC][8];
+     __shared__ float rinv_s;
+@@ -241,9 +245,10 @@ extern "C" __global__ void __launch_bounds__(256, 4) fn_hc_bf16_wbn(
+     const float inj_v = (wb_mode != 3) ? bf(INJ[r * SS + st]) : 0.0f;
+     const long long hbase = static_cast<long long>(r) * WIDE + static_cast<long long>(st) * D;
+     const long long bbase = static_cast<long long>(r) * D;
+-#pragma unroll 1
+-    for (int c = 0; c < NC; ++c) {
+-        const int d = c * 256 + tid;
++#pragma unroll
++    for (int j = 0; j < GPW; ++j) {
++        const int grp = warp + j * NWARP, c = grp >> 3, wi = grp & 7;
++        const int d = c * 256 + wi * 32 + lane;
+         float hv = bf(H[hbase + d]);
+         if (wb_mode == 1) {
+             const float branch = bf(reinterpret_cast<const __nv_bfloat16*>(BR)[bbase + d]);
+@@ -257,6 +262,7 @@ extern "C" __global__ void __launch_bounds__(256, 4) fn_hc_bf16_wbn(
+             HOUT[hbase + d] = __float2bfloat16_rn(hv);
+         } else if (wb_mode == 4) {
+             float acc = 0.0f;
++#pragma unroll 4
+             for (int k = 0; k <= TOPK; ++k) {
+                 const long long at = static_cast<long long>(r) * SLOTS + k;
+                 acc = __fmaf_rn(Y[at * D + d], WTS[at], acc);
+@@ -266,7 +272,7 @@ extern "C" __global__ void __launch_bounds__(256, 4) fn_hc_bf16_wbn(
+         }
+         sm_hv[d] = __float2bfloat16_rn(hv);
+         const float ss = warp_sum(__fmul_rn(hv, hv));
+-        if (lane == 0) sm_red[c][warp] = ss;
++        if (lane == 0) sm_red[c][wi] = ss;
+     }
+     __syncthreads();
+     if (tid == 0) {
+@@ -282,11 +288,7 @@ extern "C" __global__ void __launch_bounds__(256, 4) fn_hc_bf16_wbn(
+     __syncthreads();
+     const float ri = rinv_s;
+     const float* sc = SCALE + st * D;
+-#pragma unroll
+-    for (int c = 0; c < NC; ++c) {
+-        const int d = c * 256 + tid;
+-        NORM[hbase + d] = __float2bfloat16_rn(__fmul_rn(__fmul_rn(bf(sm_hv[d]), ri), sc[d]));
+-    }
++    for (int d = tid; d < D; d += NT) NORM[hbase + d] = __float2bfloat16_rn(__fmul_rn(__fmul_rn(bf(sm_hv[d]), ri), sc[d]));
+ }
+ 
+ extern "C" __global__ void __launch_bounds__(32, 8) fn_hc_bf16_dn8_act(
+diff --git a/zig/src/cuda/fitq_rf.zig b/zig/src/cuda/fitq_rf.zig
+index 31433b2..97c6424 100644
+--- a/zig/src/cuda/fitq_rf.zig
++++ b/zig/src/cuda/fitq_rf.zig
+@@ -306,22 +306,37 @@ pub const Kernels = struct {
+         try launch.launch(r.plain8_4c_fns[v], .{ .grid = .{ .x = r.plain8_4c_grid[v], .y = 1, .z = 1 }, .block = .{ .x = dec_threads }, .shared = decShared(2) }, s, a);
+     }
+ 
++    /// Fewest k-tiles a 1-row split keeps (TF_FITQ_U1_MIN_KTS, default 3): the 6 warps stride k-tiles, so a
++    /// shorter split idles warps but spreads a few 128-row blocks over more SMs (int32 split sums: bit-exact).
++    fn u1MinKts() i32 {
++        const v = @import("sys").environment.read(usize, "TF_FITQ_U1_MIN_KTS", 3) catch 3;
++        return @intCast(@max(@as(usize, 1), @min(v, 64)));
++    }
++
+     pub fn launchPlain8U1(r: *const Kernels, s: Stream, v: usize, segs: []const Seg) !void {
+         var tab = try host.SegTab.of(segs);
+         const total_nb = segBlocks(segs);
++        const slots: u32 = r.plain8_u1_grid[v];
++        const min_kts = u1MinKts();
+         var unit0: i32 = 0;
+         for (0..segs.len) |i| {
+             var sg = &tab.s[i];
+             const nb: i32 = @intCast(sg.n128 >> 7);
+             var nks: i32 = 1;
+-            if (sg.nks > 1 and total_nb > 0 and total_nb * 3 <= r.sms) {
++            if (v == 0 and sg.acc != 0 and sg.cnt != 0 and total_nb > 0 and total_nb * 8 <= slots) {
++                // few 128-row blocks: fill the resident CTA slots once, each split at least min_kts k-tiles
++                // (at 128+ blocks the 1-row kernel is already near DRAM bandwidth and splits only add atomics)
++                const by_slots: i32 = @intCast(slots / total_nb);
++                const by_k: i32 = @max(1, @divTrunc(sg.kt, min_kts));
++                nks = @max(1, @min(by_slots, by_k));
++            } else if (sg.nks > 1 and total_nb > 0 and total_nb * 3 <= r.sms) {
+                 const want: i32 = @intCast(@min(@as(u32, @intCast(@divTrunc(sg.kt, 12))), r.sms / total_nb));
+                 nks = @max(1, @min(sg.nks, want));
+             }
+-            sg.nks = nks;
+             sg.kts = @divTrunc(sg.kt + nks - 1, nks);
++            sg.nks = @divTrunc(sg.kt + sg.kts - 1, sg.kts);
+             sg.unit0 = unit0;
+-            sg.units = nb * nks;
++            sg.units = nb * sg.nks;
+             unit0 += sg.units;
+         }
+         const total_units: u32 = @intCast(@max(unit0, 1));
+diff --git a/zig/src/families/flashnext/cuda_glue_bf16.zig b/zig/src/families/flashnext/cuda_glue_bf16.zig
+index 50d09d9..31c35ce 100644
+--- a/zig/src/families/flashnext/cuda_glue_bf16.zig
++++ b/zig/src/families/flashnext/cuda_glue_bf16.zig
+@@ -12,7 +12,7 @@ pub const dn8_smem: u32 = 4 * (16 * 128 + 8 * 128);
+ pub const dn16_smem: u32 = 4 * (16 * 128 + 16 * 128);
+ pub const up32_smem: u32 = 4 * (16 * 128 + 32 * 128);
+ 
+-/// Fused writeback (wb_mode: 1 bf16, 2 fp32 slices, 3 pss-only, 4 MoE slots) + RMSNorm, 4*M CTAs x 256t.
++/// Fused writeback (wb_mode: 1 bf16, 2 fp32 slices, 3 pss-only, 4 MoE slots) + RMSNorm, 4*M CTAs x 640t.
+ pub fn hcBf16Wbn(g: *const Glue, s: cuda.Stream, h: u64, hout: u64, pss: u64, br: u64, inj: u64, y: u64, wts: u64, scale: u64, norm: u64, rs: usize, eps: f32, rows: usize, wb_mode: usize, topk: usize, slots: usize, world: usize) !void {
+     if (rows == 0 or wb_mode < 1 or wb_mode > 4) return error.RowShape;
+     var a: cuda.Args = .{};
+@@ -20,7 +20,7 @@ pub fn hcBf16Wbn(g: *const Glue, s: cuda.Stream, h: u64, hout: u64, pss: u64, br
+     a.add(@as(i64, @intCast(rs)));
+     a.add(eps);
+     ints(&a, &.{ wb_mode, topk, slots, world });
+-    try go(g.f.bf16_wbn, s, .{ rows, 4, 1 }, 256, 0, &a);
++    try go(g.f.bf16_wbn, s, .{ rows, 4, 1 }, 640, 0, &a);
+ }
+ 
+ /// Contiguous bn8_1w BF16 down + zero-spin self-resetting per-32-col reduce_act (rows <= 2).
+diff --git a/zig/src/platform/environment.zig b/zig/src/platform/environment.zig
+index 9b6f90a..a2013c6 100644
+--- a/zig/src/platform/environment.zig
++++ b/zig/src/platform/environment.zig
+@@ -92,6 +92,7 @@ const stock_rules = [_]Rule{
+     .{ .name = "TF_DRAFT_NODES", .scope = .cuda, .kind = .size, .forms = "a whole nonnegative native-size node count (capped by the drafter's window)" },
+     .{ .name = "TF_QMMF_HALF_BELOW", .scope = .cuda, .kind = .size, .forms = "a whole nonnegative native-size block count (0 disables half tiles)" },
+     .{ .name = "TF_QMMF_HALF_BN", .scope = .cuda, .kind = .flag, .forms = "0 or 1 (1 adds FP4, FP8 and FP8G half tiles below two blocks an SM; default 0)" },
++    .{ .name = "TF_FITQ_U1_MIN_KTS", .scope = .cuda, .kind = .size, .min = 1, .max = 64, .forms = "a whole k-tile count from 1 to 64 (fewest 64-column k-tiles a 1-row plain8 K split keeps; default 3)" },
+     .{ .name = "TF_HY4_MEM_FLOOR_GIB", .scope = .cuda, .kind = .size, .forms = "whole GiB of MemAvailable below which the Hy4-flash CUDA loader stops (default 10)" },
+     // Qwen 3.5 CUDA and HIP settings, read through this table:
+     .{ .name = "TENSORFOLD_MEMORY_RESERVE_GIB", .scope = .cuda, .kind = .real, .forms = "a finite GiB amount (the HIP admission's floor and the memory's size still bound it)" },
+-- 
+2.43.0
+

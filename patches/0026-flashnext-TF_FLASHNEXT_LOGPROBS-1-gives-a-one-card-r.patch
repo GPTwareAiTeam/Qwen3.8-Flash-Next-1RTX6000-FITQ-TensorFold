@@ -1,0 +1,90 @@
+From cae4d5208d10ac8c70af0b76b34d4edaf3e75bba Mon Sep 17 00:00:00 2001
+From: GPTware <281228500+GPTwareAI@users.noreply.github.com>
+Date: Sun, 6 Dec 2026 02:28:42 -0500
+Subject: [PATCH 16/16] flashnext: TF_FLASHNEXT_LOGPROBS=1 gives a one-card
+ reply's first-token logprob row (KL measurement; later rows refused, default
+ off)
+
+---
+ zig/src/families/flashnext/cuda_lanes.zig     | 27 ++++++++++++++++++-
+ .../families/flashnext/cuda_lanes_hooks.zig   |  2 ++
+ zig/src/platform/environment.zig              |  1 +
+ 3 files changed, 29 insertions(+), 1 deletion(-)
+
+diff --git a/zig/src/families/flashnext/cuda_lanes.zig b/zig/src/families/flashnext/cuda_lanes.zig
+index 5add84d..8eb2996 100644
+--- a/zig/src/families/flashnext/cuda_lanes.zig
++++ b/zig/src/families/flashnext/cuda_lanes.zig
+@@ -281,7 +281,14 @@ pub fn Namespace(comptime Tri: type) type {
+                     break :blk t;
+                 };
+                 const ranked_opt_table = comptime @import("cuda_score.zig").withoutScore(scoring_table);
+-                const vt = if (self.ranks == null) &scoring_table else if (@import("dflash.zig").overlapOptOn()) &ranked_opt_table else &ranked_table;
++                // TF_FLASHNEXT_LOGPROBS=1 (one card, measurement): the first token's logprob row from the prompt's last
++                // row; later rows are not given, so a reply asking logprobs past its first token is refused by the rounds
++                const lp_table = comptime blk: {
++                    var t = scoring_table;
++                    t.first_row = firstRowFn;
++                    break :blk t;
++                };
++                const vt = if (self.ranks == null) (if (logprobsOn()) &lp_table else &scoring_table) else if (@import("dflash.zig").overlapOptOn()) &ranked_opt_table else &ranked_table;
+                 return .{ .ptr = self, .warm_images = false, .chunk_invariant = true, .proposal_head = if (self.head) |h| &h.service else null, .first_before_draft = mtp.firstEarly(), .vtable = vt };
+             }
+ 
+@@ -533,6 +540,18 @@ pub fn Namespace(comptime Tri: type) type {
+             return self.take(try self.tokenAt(&l.seq, s, position, &.{}));
+         }
+ 
++        /// The first token's logprob row: the prompt's last row (seq.logits, bf16) under its full softmax, best first.
++        fn firstRowFn(ptr: *anyopaque, s: *lanes.Stream) anyerror!lanes.LogprobRow {
++            const self = of(ptr);
++            const l = try self.lane(s);
++            const n = prompt.vocabulary;
++            const row = try self.gpa.alloc(u16, n);
++            defer self.gpa.free(row);
++            for (row, 0..) |*v, i| v.* = std.mem.readInt(u16, l.seq.logits[2 * i ..][0..2], .little);
++            const pick: u32 = @intCast(prompt.argmax(l.seq.logits));
++            return lanes.logprob.bf16Row(row, pick, s.logprobs orelse 0);
++        }
++
+         /// The first token drawn among `mask`'s allowed tokens (structured output), from the prompt's last row.
+         fn firstMaskedFn(ptr: *anyopaque, s: *lanes.Stream, position: u64, mask: []const u32) anyerror!u64 {
+             const self = of(ptr);
+@@ -572,3 +591,9 @@ pub fn Namespace(comptime Tri: type) type {
+         }
+     };
+ }
++
++/// TF_FLASHNEXT_LOGPROBS=1: the first token's logprob row is offered (one card; measurement runs such as a KL gate).
++fn logprobsOn() bool {
++    const v = std.c.getenv("TF_FLASHNEXT_LOGPROBS") orelse return false;
++    return v[0] == '1' and v[1] == 0;
++}
+diff --git a/zig/src/families/flashnext/cuda_lanes_hooks.zig b/zig/src/families/flashnext/cuda_lanes_hooks.zig
+index 5f42309..8ef8ea0 100644
+--- a/zig/src/families/flashnext/cuda_lanes_hooks.zig
++++ b/zig/src/families/flashnext/cuda_lanes_hooks.zig
+@@ -18,6 +18,8 @@ pub fn Hooks(comptime Tri: type, comptime Cuda: type, comptime dropLane: anytype
+         }
+         pub fn verifyFn(ptr: *anyopaque, windows: []const be.Window, out: []be.Verified) anyerror!void {
+             const self = of(ptr);
++            // logprob rows past the first token are not made (TF_FLASHNEXT_LOGPROBS gives the first row only)
++            for (out) |o| if (o.rows.len > 0) return error.LogprobsFirstTokenOnly;
+             if (self.dflash) |dr| dr.beginRound();
+             const use_stack = @import("dflash.zig").overlapOptOn() and windows.len <= round_streams;
+             var seqs_s: [round_streams]*prompt.Seq = undefined;
+diff --git a/zig/src/platform/environment.zig b/zig/src/platform/environment.zig
+index 12a3a7b..aeb752f 100644
+--- a/zig/src/platform/environment.zig
++++ b/zig/src/platform/environment.zig
+@@ -240,6 +240,7 @@ const stock_rules = [_]Rule{
+     .{ .name = "TF_FLASHNEXT_WINDOW_GRAPH", .scope = .flashnext, .kind = .flag, .forms = "0 or 1 (default 1)" },
+     .{ .name = "TF_FLASHNEXT_DEVICE_ARGMAX", .scope = .flashnext, .kind = .flag, .forms = "0 or 1 (default 1)" },
+     .{ .name = "TF_FLASHNEXT_DFLASH2_LOG", .scope = .flashnext, .kind = .size, .forms = "a whole count of DFlash2 block passes whose drafts are logged (default 0)" },
++    .{ .name = "TF_FLASHNEXT_LOGPROBS", .scope = .flashnext, .kind = .flag, .forms = "0 or 1 (default 0; 1 gives a one-card reply's first-token logprobs, for KL measurement runs)" },
+     .{ .name = "TF_FLASHNEXT_DFLASH2_PLAIN_CONTEXT", .scope = .flashnext, .kind = .size, .forms = "a whole token count from 0 to the native size maximum (default 2048; 0 never makes a DFlash2 round plain)" },
+     .{ .name = "TF_FLASHNEXT_DFLASH2_PLAIN_STREAMS", .scope = .flashnext, .kind = .size, .forms = "a whole stream count from 0 to the native size maximum (default 12; 0 never makes a DFlash2 round plain)" },
+     .{ .name = "TF_FLASHNEXT_FITQ_CHUNK", .scope = .flashnext, .kind = .flag, .forms = "0 or 1 (default 1)" },
+-- 
+2.43.0
+

@@ -1,0 +1,197 @@
+From 07d6205a1c7218933b66992345857a8a3448a2f0 Mon Sep 17 00:00:00 2001
+From: GPTware <281228500+GPTwareAI@users.noreply.github.com>
+Date: Sat, 5 Dec 2026 12:34:09 -0500
+Subject: [PATCH 07/16] flashnext: YaRN x2 (TF_FLASHNEXT_YARN=2, 524288
+ positions): yarn inv-freq + attention factor in the rope table; plain RoPE
+ greedy-identical; needle 500k found
+
+---
+ zig/kernels/cuda/flashnext_attn.cu            |  7 ++++
+ zig/src/families/flashnext/cuda_attn.zig      |  2 +-
+ .../families/flashnext/cuda_batch_state.zig   |  7 ++--
+ zig/src/families/flashnext/cuda_lanes.zig     |  9 +++--
+ .../families/flashnext/cuda_lanes_load.zig    |  4 ++-
+ .../families/flashnext/cuda_prompt_step.zig   |  3 +-
+ zig/src/families/flashnext/cuda_prompt_wt.zig | 36 +++++++++++++++++--
+ zig/src/platform/environment.zig              |  1 +
+ 8 files changed, 57 insertions(+), 12 deletions(-)
+
+diff --git a/zig/kernels/cuda/flashnext_attn.cu b/zig/kernels/cuda/flashnext_attn.cu
+index e59659c..ca58f3d 100644
+--- a/zig/kernels/cuda/flashnext_attn.cu
++++ b/zig/kernels/cuda/flashnext_attn.cu
+@@ -24,11 +24,18 @@ using tf_common::block_sum_serial;
+ __device__ __forceinline__ float inv_rms(float ss, int n, float eps) { return tf_common::rms_scale(ss, n, eps); }
+ 
+ // Rotate-half RoPE over the first 2 * half features at `pos`: cos and sin of the fp32 angle (full range reduction).
++// inv holds `half` frequencies and then YaRN's attention factor (1 for plain RoPE: cos and sin left as they are, the
++// same bits as before YaRN; else both scaled by it, as transformers' YaRN cos/sin are).
+ __device__ __forceinline__ float rope(float xn, float xpn, int d, int half, int pos, const float* __restrict__ inv) {
+     if (d >= 2 * half) return xn;
+     const int i = d < half ? d : d - half;
+     float s, c;
+     sincosf(__fmul_rn(static_cast<float>(pos), inv[i]), &s, &c);
++    const float m = inv[half];
++    if (m != 1.0f) {
++        s = __fmul_rn(s, m);
++        c = __fmul_rn(c, m);
++    }
+     return d < half ? __fsub_rn(__fmul_rn(xn, c), __fmul_rn(xpn, s)) : __fadd_rn(__fmul_rn(xpn, s), __fmul_rn(xn, c));
+ }
+ 
+diff --git a/zig/src/families/flashnext/cuda_attn.zig b/zig/src/families/flashnext/cuda_attn.zig
+index 7758480..abe64be 100644
+--- a/zig/src/families/flashnext/cuda_attn.zig
++++ b/zig/src/families/flashnext/cuda_attn.zig
+@@ -225,7 +225,7 @@ pub fn decode(comptime Tri: type, gpa: std.mem.Allocator, driver: *cuda.Driver,
+     defer kw_b.free();
+     var iw_b = try cuda.DeviceBuffer.fromHost(driver, std.mem.sliceAsBytes(&i_scale));
+     defer iw_b.free();
+-    var inv_b = try cuda.DeviceBuffer.fromHost(driver, std.mem.sliceAsBytes(&inv));
++    var inv_b = try cuda.DeviceBuffer.fromHost(driver, std.mem.sliceAsBytes(&(inv ++ [_]f32{1})));
+     defer inv_b.free();
+     var pos_host: i32 = 0;
+     var pos_b = try cuda.DeviceBuffer.fromHost(driver, std.mem.asBytes(&pos_host));
+diff --git a/zig/src/families/flashnext/cuda_batch_state.zig b/zig/src/families/flashnext/cuda_batch_state.zig
+index d2623c7..46303ec 100644
+--- a/zig/src/families/flashnext/cuda_batch_state.zig
++++ b/zig/src/families/flashnext/cuda_batch_state.zig
+@@ -365,7 +365,7 @@ pub const Scratch = struct {
+         n += cap * z.shared * 6 + cap * dims * 4;
+         n += pairs * moe_w * 2 + (pairs + z.slots) * dims * 4 + cap * dims * 2;
+         n += cap * dims * 2 + cap * (dims / 32) * 4 + cap * wide * 2 + cap * dims * 2 + 4 * cap * dims * 4;
+-        n += cap * wide * 2 * 2 + cap * streams * 4 + vocab * 2 + head_rows * vocab + half * 4 + 4096 + cap * ple.max_n * 4;
++        n += cap * wide * 2 * 2 + cap * streams * 4 + vocab * 2 + head_rows * vocab + wt.rope_words * 4 + 4096 + cap * ple.max_n * 4;
+         n += (cap + 1) * dims * 4 + cap * pocket_stride * 4;
+         n += cap * out_k * 4 + cap * dims * 6;
+         return n;
+@@ -460,9 +460,8 @@ pub const Scratch = struct {
+         s.ple_nrow = try s.add(gpa, d, cap * wide * 2);
+         s.logits = try s.add(gpa, d, vocab * 2);
+         s.head_local = try s.add(gpa, d, head_rows * vocab);
+-        var inv: [half]f32 = undefined;
+-        for (&inv, 0..) |*o, i| o.* = @floatCast(std.math.pow(f64, 10_000_000.0, -@as(f64, @floatFromInt(i)) / @as(f64, half)));
+-        s.inv = try s.add(gpa, d, half * 4);
++        const inv = wt.ropeTable();
++        s.inv = try s.add(gpa, d, wt.rope_words * 4);
+         try s.bufs.items[s.bufs.items.len - 1].uploadAsync(0, std.mem.sliceAsBytes(&inv), stream.handle);
+         s.dummy = try s.add(gpa, d, 4096);
+         try s.bufs.items[s.bufs.items.len - 1].fill8(0, stream.handle);
+diff --git a/zig/src/families/flashnext/cuda_lanes.zig b/zig/src/families/flashnext/cuda_lanes.zig
+index d5c0efc..5add84d 100644
+--- a/zig/src/families/flashnext/cuda_lanes.zig
++++ b/zig/src/families/flashnext/cuda_lanes.zig
+@@ -29,8 +29,13 @@ pub fn Namespace(comptime Tri: type) type {
+     return struct {
+         pub const model_type = "qwen4_exp";
+         pub const formats: []const []const u8 = &.{ "mlx-q4g32", "modelopt-mixed", "tfq3" };
+-        // the model's window: past 2,048 keys the block indexer picks each row's 512 best blocks of 4 (cuda_batch.zig)
+-        pub const default_context: i64 = @intCast(prompt.max_tokens);
++        // the model's trained window (YaRN's longer one only when asked): past 2,048 keys the block indexer picks each
++        // row's 512 best blocks of 4 (cuda_batch.zig)
++        pub const default_context: i64 = @intCast(weights.trained);
++        /// The longest window: the trained 262,144 positions, or YaRN's TF_FLASHNEXT_YARN times them.
++        pub fn contextCeiling(_: std.mem.Allocator, _: std.Io, _: []const u8, _: ?f64) !i64 {
++            return @intCast(weights.servedWindow());
++        }
+         // a prompt runs on the batched pass in chunks of this many rows, one a prefill_step: no staggered segments
+         pub const max_segments: u32 = 1;
+         pub const prompt_rows: u32 = @intCast(prompt.batch.default_chunk);
+diff --git a/zig/src/families/flashnext/cuda_lanes_load.zig b/zig/src/families/flashnext/cuda_lanes_load.zig
+index 80a8d05..1486d54 100644
+--- a/zig/src/families/flashnext/cuda_lanes_load.zig
++++ b/zig/src/families/flashnext/cuda_lanes_load.zig
+@@ -2,6 +2,7 @@
+ const std = @import("std");
+ const cuda = @import("cuda");
+ const prompt = @import("cuda_prompt.zig");
++const wt = @import("cuda_prompt_wt.zig");
+ const mtp = @import("cuda_mtp.zig");
+ const ranks = @import("cuda_rank_engine.zig");
+ const config = @import("cuda_config.zig");
+@@ -19,7 +20,8 @@ pub fn open(comptime F: type, gpa: std.mem.Allocator, io: std.Io, ctx: *const cu
+     const Cuda = F.Cuda;
+     const round_streams = 32;
+ 
+-    if (o.context > prompt.max_tokens) return error.ContextOverWindow;
++    if (o.context > wt.servedWindow()) return error.ContextOverWindow;
++    if (wt.yarnFactor() > 1) std.log.info("flashnext: YaRN factor {d}: up to {d} positions (attention factor {d:.4})", .{ wt.yarnFactor(), wt.servedWindow(), wt.ropeTable()[wt.half] });
+     if (o.segments != 1) return error.UnsupportedOption;
+     if (o.tp != 1 and o.tp != 2) return error.FlashNextRanksOverTwo;
+     if (o.rank >= o.tp) return error.BadRank;
+diff --git a/zig/src/families/flashnext/cuda_prompt_step.zig b/zig/src/families/flashnext/cuda_prompt_step.zig
+index 10bd121..b7e662f 100644
+--- a/zig/src/families/flashnext/cuda_prompt_step.zig
++++ b/zig/src/families/flashnext/cuda_prompt_step.zig
+@@ -126,8 +126,7 @@ pub const Scratch = struct {
+         s.gated = try cuda.DeviceBuffer.alloc(driver, out_k * 2);
+         s.gxs_attn = try cuda.DeviceBuffer.alloc(driver, (out_k / 32) * 4);
+         s.dummy = try cuda.DeviceBuffer.alloc(driver, 4096);
+-        var inv: [half]f32 = undefined;
+-        for (&inv, 0..) |*o, i| o.* = @floatCast(std.math.pow(f64, 10_000_000.0, -@as(f64, @floatFromInt(i)) / @as(f64, half)));
++        const inv = wt.ropeTable();
+         s.inv = try cuda.DeviceBuffer.fromHost(driver, std.mem.sliceAsBytes(&inv));
+         s.pos = try cuda.DeviceBuffer.alloc(driver, 4);
+         s.ids = try cuda.DeviceBuffer.alloc(driver, 4);
+diff --git a/zig/src/families/flashnext/cuda_prompt_wt.zig b/zig/src/families/flashnext/cuda_prompt_wt.zig
+index f7615ce..e39c570 100644
+--- a/zig/src/families/flashnext/cuda_prompt_wt.zig
++++ b/zig/src/families/flashnext/cuda_prompt_wt.zig
+@@ -39,8 +39,40 @@ pub const index_top: usize = 512;
+ pub const index_idw: usize = index_top * index_ratio + index_ratio;
+ /// Keys a dense row reads at most before selection starts: (top + 1) x ratio - 1.
+ pub const dense_keys: usize = (index_top + 1) * index_ratio - 1;
+-/// The model's window (config max_position_embeddings).
+-pub const window: usize = 262144;
++/// The longest window a load may serve: the model's trained window (config max_position_embeddings, 262,144) under
++/// plain RoPE, YaRN's factor times it with TF_FLASHNEXT_YARN (ropeTable); sized for factor 2.
++pub const trained: usize = 262144;
++pub const window: usize = 2 * trained;
++/// Words of the rotary table the attention kernels read: `half` frequencies, then YaRN's attention factor.
++pub const rope_words: usize = half + 1;
++
++/// TF_FLASHNEXT_YARN: YaRN's factor (1 or unset: plain RoPE, the model's own; 2: 524,288 positions, transformers'
++/// _compute_yarn_parameters with beta 32 / 1, truncated ends, attention factor 0.1 ln(factor) + 1).
++pub fn yarnFactor() f64 {
++    const f = @import("sys").environment.read(usize, "TF_FLASHNEXT_YARN", 1) catch 1;
++    return @floatFromInt(f);
++}
++
++/// The longest context a load serves at the current RoPE: the trained window, or factor times it under YaRN.
++pub fn servedWindow() usize {
++    const f = yarnFactor();
++    return if (f > 1) @intFromFloat(@as(f64, @floatFromInt(trained)) * f) else trained;
++}
++
++/// The attention kernels' rotary table: plain RoPE's 32 frequencies (theta 10,000,000) and 1, or YaRN's.
++pub fn ropeTable() [rope_words]f32 {
++    var out: [rope_words]f32 = undefined;
++    const f = yarnFactor();
++    if (f > 1) {
++        const y = @import("rotary_config.zig").yarn(10_000_000.0, f, trained);
++        @memcpy(out[0..half], &y.freq);
++        out[half] = y.scale;
++    } else {
++        for (out[0..half], 0..) |*o, i| o.* = @floatCast(std.math.pow(f64, 10_000_000.0, -@as(f64, @floatFromInt(i)) / @as(f64, half)));
++        out[half] = 1;
++    }
++    return out;
++}
+ pub const ple_layer: usize = 1;
+ pub const inj_stride: usize = 16;
+ pub const wts_stride: usize = 48;
+diff --git a/zig/src/platform/environment.zig b/zig/src/platform/environment.zig
+index a2013c6..5553d6a 100644
+--- a/zig/src/platform/environment.zig
++++ b/zig/src/platform/environment.zig
+@@ -291,6 +291,7 @@ const stock_rules = [_]Rule{
+     .{ .name = "TF_FLASHNEXT_READOUT_ROWS", .scope = .flashnext, .kind = .size, .forms = "a whole row count from 0 to the native size maximum (default 64; 0 never takes the tiles)" },
+     .{ .name = "TF_FLASHNEXT_CHUNK", .scope = .flashnext, .kind = .size, .min = 1, .max = 16384, .forms = "whole prompt rows a pass, 1 to 16384 (default 3072)" },
+     .{ .name = "TF_FLASHNEXT_CHUNK_SOLO", .scope = .flashnext, .kind = .size, .max = 16384, .forms = "whole prompt rows a pass with no stream decoding, TF_FLASHNEXT_CHUNK to 16384 (unset: 8192 alone at --parallel 1, else off)" },
++    .{ .name = "TF_FLASHNEXT_YARN", .scope = .flashnext, .kind = .size, .min = 1, .max = 2, .forms = "YaRN's factor, 1 or 2 (default 1: plain RoPE, 262,144 positions; 2: 524,288)" },
+     .{ .name = "TF_FLASHNEXT_FACT_ROWS", .scope = .flashnext, .kind = .size, .forms = "a whole row count from 0 to the native size maximum (default 64; 0 never takes the tiles)" },
+     .{ .name = "TF_FLASHNEXT_KV_PAGE_TEST", .scope = .flashnext, .kind = .size, .forms = "a page size the kernels take, whole blocks of the indexer's ratio up to the window (unset: off)" },
+     .{ .name = "TF_FLASHNEXT_CONFIDENCE", .scope = .flashnext, .kind = .signed_real, .forms = "a finite number (default -0.4)" },
+-- 
+2.43.0
+

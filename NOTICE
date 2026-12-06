@@ -1,0 +1,19 @@
+Qwen3.8-Flash-Next FITQ on 1x RTX PRO 6000 Blackwell (TensorFold recipe)
+Copyright 2026 GPTware
+
+This product includes software developed by Morrowmake
+(https://github.com/Morrowmake), Copyright 2026 Morrowmake, licensed under
+the Apache License 2.0:
+  - the serving scripts (start.sh, stop.sh, scripts/), adapted from
+    https://github.com/Morrowmake/Qwen3.8-Flash-Next-2x170HX-TensorFold
+  - patches/0001-0010
+  - the FITQ format: https://github.com/Morrowmake/fitq
+
+The patches modify TensorFold (https://github.com/ashhart/TensorFold),
+Apache License 2.0. TensorFold's NOTICE:
+
+  TensorFold
+  Copyright 2026 TensorFold contributors
+  https://github.com/ashhart/TensorFold
+
+The model weights are distributed separately, with their own licence.

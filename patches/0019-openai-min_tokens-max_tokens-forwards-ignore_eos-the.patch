@@ -1,0 +1,59 @@
+From 8604b4905eecf31deb033cd2b9ab48c2ea866dcf Mon Sep 17 00:00:00 2001
+From: GPTware <281228500+GPTwareAI@users.noreply.github.com>
+Date: Sat, 5 Dec 2026 14:32:08 -0500
+Subject: [PATCH 09/16] openai: min_tokens >= max_tokens forwards ignore_eos
+ (the field whitelist dropped it; GPTware final.py preset crashed on a sampled
+ 1-token EOS)
+
+---
+ zig/src/server/fields.zig | 9 +--------
+ zig/src/server/openai.zig | 7 +++++++
+ 2 files changed, 8 insertions(+), 8 deletions(-)
+
+diff --git a/zig/src/server/fields.zig b/zig/src/server/fields.zig
+index 88f1621..b63c5f9 100644
+--- a/zig/src/server/fields.zig
++++ b/zig/src/server/fields.zig
+@@ -36,20 +36,13 @@ pub fn requireObject(cx: *Cx, v: Value) errors.Refused!void {
+ 
+ pub const Stops = struct { ignore_eos: bool = false, strings: []const []const u8 = &.{} };
+ 
+-/// ``stop_options``: ignore_eos must be a bool when present; stop a string, a list of them, or null. ``min_tokens`` at
+-/// or past ``max_tokens`` (vLLM's field, as benches send it to force a reply's whole length) ignores EOS likewise; a
+-/// smaller ``min_tokens`` is not honored.
++/// ``stop_options``: ignore_eos must be a bool when present; stop a string, a list of them, or null.
+ pub fn stopOptions(cx: *Cx, fields: Value) errors.Refused!Stops {
+     var out: Stops = .{};
+     if (fields.get("ignore_eos")) |ignore| {
+         if (ignore != .bool) return cx.refuse("ignore_eos must be a boolean");
+         out.ignore_eos = ignore.bool;
+     }
+-    if (fields.get("min_tokens")) |least| if (fields.get("max_tokens")) |most| if (least == .int and most == .int) {
+-        const lo = std.fmt.parseInt(i64, least.int, 10) catch 0;
+-        const hi = std.fmt.parseInt(i64, most.int, 10) catch 0;
+-        if (lo > 0 and lo >= hi) out.ignore_eos = true;
+-    };
+     const stops = fields.field("stop") orelse return out;
+     if (stops == .string) {
+         if (stops.string.len == 0) return cx.refuse("stop must be a nonempty string, a list of nonempty strings, or null");
+diff --git a/zig/src/server/openai.zig b/zig/src/server/openai.zig
+index bd02f1e..8df7648 100644
+--- a/zig/src/server/openai.zig
++++ b/zig/src/server/openai.zig
+@@ -146,6 +146,13 @@ pub fn plan(srv: *Server, cx: *Cx, is_chat: bool, raw: Value, format: ?[]const u
+     };
+     const sampling = try json.newObject(cx.a);
+     for ([_][]const u8{ "temperature", "top_p", "top_k", "min_p", "presence_penalty", "frequency_penalty", "seed", "priority", "model", "draft", "thinking_budget", "ignore_eos", "return_token_ids", "return_progress", "stop", "grammar_budget", "deadline_s" } ++ grammar.fields) |k| if (body.get(k)) |v| try sampling.put(cx.a, k, v);
++    // vLLM's min_tokens at or past max_tokens (benches forcing a reply's whole length): EOS ignored, as ignore_eos;
++    // a smaller min_tokens is not honored
++    if (!sampling.contains("ignore_eos")) if (body.get("min_tokens")) |least| if (body.get("max_tokens")) |most| if (least == .int and most == .int) {
++        const lo = std.fmt.parseInt(i64, least.int, 10) catch 0;
++        const hi = std.fmt.parseInt(i64, most.int, 10) catch 0;
++        if (lo > 0 and lo >= hi) try sampling.put(cx.a, "ignore_eos", .{ .bool = true });
++    };
+     try grammar.refusal(cx, body);
+     if (input.tools.len > 0 and try tool_specs.choiceRequiresCall(cx.a, body.get("tool_choice"))) try sampling.put(cx.a, "tool_call_required", .{ .bool = true });
+     if (body.field("parallel_tool_calls")) |p| if (p == .bool and !p.bool) try sampling.put(cx.a, "tool_call_single", .{ .bool = true });
+-- 
+2.43.0
+

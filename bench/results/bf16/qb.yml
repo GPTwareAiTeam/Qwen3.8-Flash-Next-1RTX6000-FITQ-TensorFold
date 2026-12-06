@@ -1,0 +1,40 @@
+# exllamav3 eval/qbench.py config. Replace the <...> placeholders with local paths:
+#   <BF16_DIR>   original Qwen3.8-Flash-Next BF16 checkpoint (safetensors)
+#   <EXL3_DIR>   EXL3 3.18bpw_h6_ng8 (GPTware V3) checkpoint
+#   <FITQ_DIR>   FITQ tf2 (TensorFold) pack (MODEL_DIR in scripts/config.sh)
+#   <CACHE_DIR>  scratch directory for the BF16 logit cache (up to 200 GB)
+# The FITQ label below is kept as run, so it matches qb_results.json and the plots.
+title: Qwen3.8-Flash-Next — FITQ (TensorFold tf2) vs EXL3 3.18bpw_h6_ng8 vs BF16
+test_data:
+  source: wiki2
+  rows: 40
+  length: 2048
+  stride: 2048
+tokenizer:
+  source: <BF16_DIR>
+  template: false
+logit_cache:
+  dir: <CACHE_DIR>
+  max_size_gb: 200
+models:
+  - label: BF16
+    group: reference
+    engine: transformers
+    source: <BF16_DIR>
+    options:
+      streaming: true
+  - label: EXL3 3.18bpw_h6_ng8 (GPTware V3)
+    group: EXL3
+    engine: exllamav3
+    source: <EXL3_DIR>
+  - label: FITQ tf2 (ours)
+    group: FITQ
+    engine: exllamav3
+    source: <FITQ_DIR>
+output:
+  results: qb_results.json
+  plot_kld_spread: qb_kld_spread.png
+  plot_kld_hist_combined:
+    file: qb_kld_hist.png
+    x_log: true
+    y_log: false

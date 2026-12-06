@@ -1,0 +1,75 @@
+From 5422eda4def536d394dc21bf097c86f395b2edfd Mon Sep 17 00:00:00 2001
+From: GPTware <281228500+GPTwareAI@users.noreply.github.com>
+Date: Sat, 5 Dec 2026 12:06:14 -0500
+Subject: [PATCH 06/16] flashnext fused FITQ HC read-out on sm_120: plan one
+ CTA an SM when two don't fit 100 KiB (grid 188: 80 up + 108 down); same bits;
+ hc8 c1 no-drafts 111.6 -> 133.1 tok/s
+
+---
+ zig/src/families/flashnext/cuda_glue.zig      |  5 +++-
+ zig/src/families/flashnext/cuda_glue_feed.zig | 27 +++++++++++--------
+ 2 files changed, 20 insertions(+), 12 deletions(-)
+
+diff --git a/zig/src/families/flashnext/cuda_glue.zig b/zig/src/families/flashnext/cuda_glue.zig
+index b2d29dd..e594f3c 100644
+--- a/zig/src/families/flashnext/cuda_glue.zig
++++ b/zig/src/families/flashnext/cuda_glue.zig
+@@ -98,12 +98,15 @@ pub const Glue = struct {
+                 try f.setAttribute(.preferred_shared_memory_carveout, 100);
+             }
+         }
+-        if (major == 8) { // the read-out's kernels are built for sm_80 on (empty below); two CTAs an SM need sm_80's sh
++        // the read-out's kernels are built for sm_80 on (empty below); two CTAs an SM need sm_80's shared memory, and
++        // sm_120's 100 KiB an SM takes them when the tile fits (readoutPlan checks the occupancy and refuses otherwise)
++        if (major == 8 or major == 12) {
+             try g.f.readout_p8.allowDynamicShared(feed_.readout.smem_most);
+             try g.f.readout_v8.allowDynamicShared(feed_.readout.smem_most);
+             try g.f.readout_p8.setAttribute(.preferred_shared_memory_carveout, 100);
+             try g.f.readout_v8.setAttribute(.preferred_shared_memory_carveout, 100);
+             g.hro = try feed_.readoutPlan(g.f.readout_p8, g.f.readout_v8, .plain8, @intCast(@max(sms, 1)));
++            if (g.hro) |p| std.log.info("flashnext: fused FITQ read-out on (sm {d}.x): grid {d}, {d} B shared, verify {}", .{ major, p.grid, p.smem, p.v }) else std.log.info("flashnext: fused FITQ read-out off (sm {d}.x): plan refused", .{major});
+         }
+         return g;
+     }
+diff --git a/zig/src/families/flashnext/cuda_glue_feed.zig b/zig/src/families/flashnext/cuda_glue_feed.zig
+index 03f458c..348a583 100644
+--- a/zig/src/families/flashnext/cuda_glue_feed.zig
++++ b/zig/src/families/flashnext/cuda_glue_feed.zig
+@@ -287,18 +287,23 @@ fn upTileBytes(code: cuda.fitq.Code) u32 {
+     return (feed_up.d / 64) * (code.words() / 4) * 32 * 16;
+ }
+ 
+-/// The plan of `code`'s read-out (f; fv the verify rows' kernel) on `sms` SMs, f permitting two CTAs an SM and fv three
++/// The plan of `code`'s read-out (f; fv the verify rows' kernel) on `sms` SMs: two CTAs an SM where the shared memory
++/// takes them (sm_80's 164 KiB), else one (sm_120's 100 KiB holds one 63 KiB CTA: 188 SMs still give 80 up CTAs and
++/// 108 down slices; the cooperative launch needs only every CTA resident). fv takes three CTAs an SM.
+ pub fn readoutPlan(f: cuda.Function, fv: cuda.Function, code: cuda.fitq.Code, sms: u32) !?ReadoutPlan {
+-    const grid = 2 * sms;
+-    if (grid <= readout.up_blocks + readout.down_blocks * 8) return null;
+-    const tile_bytes = tileBytes(code, grid - readout.up_blocks) orelse return null;
+-    const smem = tile_bytes + readout.after_tiles;
+-    if (smem > readout.smem_most or try f.occupancy(readout.threads, smem) < 2) return null;
+-    const v_grid = 3 * sms;
+-    const v_smem = upTileBytes(code) + readout.v_xqu;
+-    const v = v_grid >= readout.v_min_grid and v_smem <= readout.smem_most and
+-        try fv.occupancy(readout.threads, v_smem) >= 3;
+-    return .{ .grid = grid, .tile_bytes = tile_bytes, .smem = smem, .v = v, .v_grid = v_grid, .v_smem = v_smem };
++    for ([_]u32{ 2, 1 }) |per| {
++        const grid = per * sms;
++        if (grid <= readout.up_blocks + readout.down_blocks * 8) continue;
++        const tile_bytes = tileBytes(code, grid - readout.up_blocks) orelse continue;
++        const smem = tile_bytes + readout.after_tiles;
++        if (smem > readout.smem_most or try f.occupancy(readout.threads, smem) < per) continue;
++        const v_grid = 3 * sms;
++        const v_smem = upTileBytes(code) + readout.v_xqu;
++        const v = v_grid >= readout.v_min_grid and v_smem <= readout.smem_most and
++            try fv.occupancy(readout.threads, v_smem) >= 3;
++        return .{ .grid = grid, .tile_bytes = tile_bytes, .smem = smem, .v = v, .v_grid = v_grid, .v_smem = v_smem };
++    }
++    return null;
+ }
+ 
+ /// Cooperative launch config for grid-sync `fn_hc_readout*` so concurrent side streams cannot starve CTAs.
+-- 
+2.43.0
+

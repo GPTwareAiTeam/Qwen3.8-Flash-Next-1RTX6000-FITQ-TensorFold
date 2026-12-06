@@ -1,0 +1,5 @@
+=== natural ~60-token prompt -> forced 2048 decode, median of 3, sampling=greedy
+prose: ptok=54 ctok=2048 wall=10.18s decode= 201.3 t/s acc=0 rej=0
+code : ptok=51 ctok=2048 wall=4.72s decode= 433.7 t/s acc=0 rej=0
+chat : ptok=61 ctok=2048 wall=7.59s decode= 270.0 t/s acc=0 rej=0
+math : ptok=48 ctok=2048 wall=3.90s decode= 525.2 t/s acc=0 rej=0

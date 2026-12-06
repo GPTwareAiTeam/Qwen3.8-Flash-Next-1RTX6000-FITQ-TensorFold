@@ -1,0 +1,3 @@
+identity: text 8/8, tokens 8/8
+KL short: n=16 mean=0.0000 max=0.0000 top-1 agree 16/16
+KL long: n=9 mean=0.0000 max=0.0000 top-1 agree 9/9

@@ -1,0 +1,1 @@
+{"ptok": 500206, "cached": 0, "ttft_s": 57.1, "prefill_tps": 8760, "found": true, "tail": "k test where the passphrase was hidden among thousands of repetitions of the same paragraph.\n</think>\n\nNEEDLE-6e54b480c9"}

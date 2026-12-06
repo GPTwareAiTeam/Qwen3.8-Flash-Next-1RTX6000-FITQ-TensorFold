@@ -1,0 +1,64 @@
+From 2da10ccbbbeed0fc6eb6696d7a73980caf706d0c Mon Sep 17 00:00:00 2001
+From: GPTware <281228500+GPTwareAI@users.noreply.github.com>
+Date: Sat, 5 Dec 2026 22:26:07 -0500
+Subject: [PATCH 13/16] fitq: 33-64-row decodes K-split to fill the card
+ (launchDec8Fill, TF_FITQ_4C_FILL): c12 +1.1% with DFlash2 on sm_120,
+ bit-exact
+
+---
+ zig/src/cuda/fitq.zig    |  1 +
+ zig/src/cuda/fitq_p5.zig | 26 ++++++++++++++++++++++++++
+ 2 files changed, 27 insertions(+)
+
+diff --git a/zig/src/cuda/fitq.zig b/zig/src/cuda/fitq.zig
+index 5e1b6f3..5bafcd1 100644
+--- a/zig/src/cuda/fitq.zig
++++ b/zig/src/cuda/fitq.zig
+@@ -413,6 +413,7 @@ pub const Kernels = struct {
+             if (p5.fill4cOn()) return k.p5k.launchPlain8_4cFill(s, v, segs, rows);
+             return k.p5k.rfk.launchPlain8_4c(s, v, &a);
+         }
++        if (t == 3 and v == 0 and route != .one and p5.fill4cOn()) return k.p5k.launchDec8Fill(s, k.dec_fns[ci][3][v], k.dec_grid[ci][3][v], segs, rows);
+         try launch.launch(k.dec_fns[ci][t][v], .{ .grid = .{ .x = k.dec_grid[ci][t][v], .y = 1, .z = 1 }, .block = .{ .x = dec_threads }, .shared = decShared(ntx) }, s, &a);
+     }
+ 
+diff --git a/zig/src/cuda/fitq_p5.zig b/zig/src/cuda/fitq_p5.zig
+index 4f8b764..5a11e20 100644
+--- a/zig/src/cuda/fitq_p5.zig
++++ b/zig/src/cuda/fitq_p5.zig
+@@ -94,6 +94,32 @@ pub const Kernels = struct {
+         inline for (.{ tab, @as(i32, @intCast(segs.len)), @as(i32, @intCast(rows)) }) |x| a.add(x);
+         try p.rfk.launchPlain8_4c(s, v, &a);
+     }
++
++    /// A 33-64-row decode (`f`, two 32-row halves a unit on neighbouring CTAs, `grid` its resident CTA slots) over
++    /// `segs` re-split so few 128-row blocks fill the slots, each split 8+ k-tiles (TF_FITQ_4C_FILL; int32 split sums:
++    /// bit-exact). Segments the plan already spreads over the card keep their splits.
++    pub fn launchDec8Fill(p: *const Kernels, s: Stream, f: Function, grid: u32, segs: []const host.Seg, rows: u32) !void {
++        _ = p;
++        var a: launch.Args = .{};
++        var tab = try host.SegTab.of(segs);
++        var nb_all: u32 = 0;
++        for (segs) |sg| nb_all += @intCast(sg.n128 >> 7);
++        var unit0: i32 = 0;
++        for (0..segs.len) |i| {
++            var sg = &tab.s[i];
++            const nb: i32 = @intCast(sg.n128 >> 7);
++            if (sg.acc != 0 and sg.cnt != 0 and nb_all > 0 and 2 * nb_all <= grid) {
++                const nks = @max(sg.nks, @min(@as(i32, @intCast(grid / (2 * nb_all))), @divTrunc(sg.kt, 8)));
++                sg.kts = @divTrunc(sg.kt + nks - 1, nks);
++                sg.nks = @divTrunc(sg.kt + sg.kts - 1, sg.kts);
++            }
++            sg.unit0 = unit0;
++            sg.units = nb * sg.nks;
++            unit0 += sg.units;
++        }
++        inline for (.{ tab, @as(i32, @intCast(segs.len)), @as(i32, @intCast(rows)) }) |x| a.add(x);
++        try launch.launch(f, .{ .grid = .{ .x = grid, .y = 1, .z = 1 }, .block = .{ .x = dec_threads }, .shared = decShared(4) }, s, &a);
++    }
+ };
+ 
+ /// A decode launch's (segs, nseg, rows) args with segs re-split so few 128-row blocks fill `slots` resident CTAs once
+-- 
+2.43.0
+

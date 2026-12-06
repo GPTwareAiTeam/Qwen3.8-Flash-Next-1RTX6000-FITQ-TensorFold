@@ -1,0 +1,267 @@
+From 2b2545b1d30888bd36c4b61796f493b6c2f9eb78 Mon Sep 17 00:00:00 2001
+From: GPTware <281228500+GPTwareAI@users.noreply.github.com>
+Date: Sat, 5 Dec 2026 13:55:16 -0500
+Subject: [PATCH 08/16] prompt-cache disk tier: parallel readers
+ (TENSORFOLD_RESTORE_READERS, default 8) overlapping scatter; read stage
+ pre-faulted at attach; host snap pool pins a whole-window buffer ahead at
+ start and disk reads take pool buffers; 100k resend after restart 1.21 s ->
+ 0.415 s. min_tokens >= max_tokens ignores EOS (benches' forced length)
+
+---
+ zig/src/core/rows_read.zig                    | 126 +++++++++++++++---
+ zig/src/core/rows_store.zig                   |   6 +
+ zig/src/families/flashnext/cuda_disk.zig      |   8 +-
+ .../families/flashnext/cuda_lanes_snap.zig    |  10 +-
+ zig/src/server/fields.zig                     |   9 +-
+ 5 files changed, 136 insertions(+), 23 deletions(-)
+
+diff --git a/zig/src/core/rows_read.zig b/zig/src/core/rows_read.zig
+index 129a86b..85b40e7 100644
+--- a/zig/src/core/rows_read.zig
++++ b/zig/src/core/rows_read.zig
+@@ -20,12 +20,20 @@ pub fn read(r: *Rows, i: usize) !pc.Saved {
+     var plan = try prefetch.Plan.of(r, r.gpa, &s);
+     defer plan.deinit(r.gpa);
+     const ahead = if (r.fetch) |p| p.take(s.name, &plan) else null; // read on the I/O thread, its files checked there
+-    const saved = try r.img.blank(r.family.ptr, s.at);
+-    errdefer f.drop(r.family.ptr, saved);
+     var bytes: u64 = 0;
+-    for (plan.pieces) |p| {
+-        if (ahead) |a| try scatter(r, p.name, prefetch.ext(p.kind), saved, plan.rangesOf(p), a.payload(p)) else bytes += try one(r, p.name, p.kind, prefetch.ext(p.kind), p.at, plan.rangesOf(p), saved);
+-    }
++    var t_blank: i128 = 0;
++    const saved = if (ahead) |a| blk: {
++        const x = try r.img.blank(r.family.ptr, s.at);
++        errdefer f.drop(r.family.ptr, x);
++        t_blank = write.nowNs() - t0;
++        for (plan.pieces) |p| try scatter(r, p.name, prefetch.ext(p.kind), x, plan.rangesOf(p), a.payload(p));
++        break :blk x;
++    } else blk: {
++        var x: ?pc.Saved = null;
++        errdefer if (x) |y| f.drop(r.family.ptr, y);
++        bytes = try readAll(r, &plan, s.at, &x, &t_blank);
++        break :blk x.?;
++    };
+     if (ahead) |a| bytes = a.disk;
+     const ns = if (ahead) |a| a.ns else write.nowNs() - t0;
+     if (ns > 0 and bytes > 64 << 20) r.read_rate = 0.5 * r.read_rate + 0.5 * @as(f64, @floatFromInt(bytes)) / (@as(f64, @floatFromInt(ns)) / 1e9);
+@@ -33,22 +41,104 @@ pub fn read(r: *Rows, i: usize) !pc.Saved {
+     r.counts.read += bytes;
+     r.counts.reads += 1;
+     r.touch(i);
+-    if (!@import("builtin").is_test) std.log.info("imprint: read {d} tokens from disk ({d} MiB in {d:.0} ms{s})", .{ s.at, bytes >> 20, @as(f64, @floatFromInt(ns)) / 1e6, if (ahead != null) ", read ahead" else "" });
++    if (!@import("builtin").is_test) std.log.info("imprint: read {d} tokens from disk ({d} MiB in {d:.0} ms{s}; staged {d:.0} ms, blank {d:.0} ms, waited {d:.0} ms, scattered {d:.0} ms)", .{ s.at, bytes >> 20, @as(f64, @floatFromInt(ns)) / 1e6, if (ahead != null) ", read ahead" else "", @as(f64, @floatFromInt(r.phase_stage)) / 1e6, @as(f64, @floatFromInt(t_blank)) / 1e6, @as(f64, @floatFromInt(r.phase_wait)) / 1e6, @as(f64, @floatFromInt(r.phase_scatter)) / 1e6 });
+     return saved;
+ }
+ 
+-/// One file's payload read past the page cache, checked, and copied into `ranges` of `saved`; its bytes on disk.
+-fn one(r: *Rows, name: Name, kind: file.Kind, ext: []const u8, at: u32, ranges: []const image.Range, saved: pc.Saved) !u64 {
+-    const n = image.total(ranges);
+-    var buf: [1200]u8 = undefined;
+-    const p = try file.path(&buf, r.dir, &chain.hex(name), ext, false);
+-    var o = file.open(p, kind, name) catch |err| return bad(r, name, ext, err);
+-    defer o.close();
+-    if (o.trailer.payload != n or o.trailer.block != r.keying.block or o.trailer.at != at) return bad(r, name, ext, error.RowsRead);
+-    const stage = try r.staged(n);
+-    const got = file.payload(&o, stage) catch |err| return bad(r, name, ext, err);
+-    try scatter(r, name, ext, saved, ranges, got);
+-    return o.trailer.payload + o.trailer.meta + @sizeOf(file.Trailer);
++/// Reader threads a synchronous disk read keeps going (TENSORFOLD_RESTORE_READERS, 1 to 32; default 8).
++fn readers() usize {
++    const v = std.c.getenv("TENSORFOLD_RESTORE_READERS") orelse return 8;
++    const n = std.fmt.parseInt(usize, std.mem.span(v), 10) catch return 8;
++    return std.math.clamp(n, 1, 32);
++}
++
++/// The plan's files read by `readers()` threads at once into one staging buffer (each payload at its own aligned
++/// offset, opened and hash-checked on its reader), while this thread makes the family's blank state for `at` (`out`;
++/// pinning it overlaps the reads), each then scattered into it in plan order as soon as it lands, so the copies run
++/// behind the reads. A failed file is handled as before: it and the states naming it go.
++fn readAll(r: *Rows, plan: *const prefetch.Plan, at: u32, out: *?pc.Saved, t_blank: *i128) !u64 {
++    const t_stage = write.nowNs();
++    const stage = try r.staged(plan.bytes);
++    r.phase_stage = write.nowNs() - t_stage;
++    const Work = struct {
++        plan: *const prefetch.Plan,
++        stage: file.Stage,
++        dir: []const u8,
++        block: u32,
++        next: std.atomic.Value(usize) = .init(0),
++        stop: std.atomic.Value(bool) = .init(false),
++        state: []std.atomic.Value(u8), // 0 pending, 1 ready, 2 failed
++        errs: []anyerror,
++        disk: []u64,
++
++        fn run(w: *@This()) void {
++            while (!w.stop.load(.acquire)) {
++                const i = w.next.fetchAdd(1, .monotonic);
++                if (i >= w.plan.pieces.len) return;
++                const p = w.plan.pieces[i];
++                if (w.piece(p, i)) |_| w.state[i].store(1, .release) else |err| {
++                    w.errs[i] = err;
++                    w.state[i].store(2, .release);
++                }
++            }
++        }
++
++        fn piece(w: *@This(), p: prefetch.Piece, i: usize) !void {
++            var buf: [1200]u8 = undefined;
++            const path = try file.path(&buf, w.dir, &chain.hex(p.name), prefetch.ext(p.kind), false);
++            var o = try file.open(path, p.kind, p.name);
++            defer o.close();
++            if (o.trailer.payload != p.len or o.trailer.block != w.block or o.trailer.at != p.at) return error.RowsRead;
++            const span = std.mem.alignForward(u64, p.len, file.alignment);
++            _ = try file.payload(&o, @alignCast(w.stage[@intCast(p.off)..][0..@intCast(span)]));
++            w.disk[i] = o.trailer.payload + o.trailer.meta + @sizeOf(file.Trailer);
++        }
++    };
++    const n = plan.pieces.len;
++    const state = try r.gpa.alloc(std.atomic.Value(u8), n);
++    defer r.gpa.free(state);
++    @memset(state, .init(0));
++    const errs = try r.gpa.alloc(anyerror, n);
++    defer r.gpa.free(errs);
++    const disk = try r.gpa.alloc(u64, n);
++    defer r.gpa.free(disk);
++    @memset(disk, 0);
++    var w: Work = .{ .plan = plan, .stage = stage, .dir = r.dir, .block = r.keying.block, .state = state, .errs = errs, .disk = disk };
++    var threads: [32]?std.Thread = @splat(null);
++    const count = @min(readers(), n);
++    for (threads[0..count]) |*t| t.* = std.Thread.spawn(.{}, Work.run, .{&w}) catch null;
++    defer {
++        w.stop.store(true, .release);
++        for (threads[0..count]) |t| if (t) |th| th.join();
++    }
++    var spawned = false;
++    for (threads[0..count]) |t| spawned = spawned or t != null;
++    if (!spawned) w.run(); // no thread: this one reads them all first
++    const tb = write.nowNs();
++    out.* = try r.img.blank(r.family.ptr, at);
++    const saved = out.*.?;
++    t_blank.* = write.nowNs() - tb;
++    var bytes: u64 = 0;
++    r.phase_wait = 0;
++    r.phase_scatter = 0;
++    for (plan.pieces, 0..) |p, i| {
++        const ext = prefetch.ext(p.kind);
++        var spins: u32 = 0;
++        const tw = write.nowNs();
++        while (state[i].load(.acquire) == 0) : (spins += 1) {
++            if (spins < 64) std.atomic.spinLoopHint() else std.Thread.yield() catch {};
++        }
++        const ts = write.nowNs();
++        r.phase_wait += ts - tw;
++        if (state[i].load(.acquire) == 2) {
++            w.stop.store(true, .release);
++            return bad(r, p.name, ext, errs[i]);
++        }
++        try scatter(r, p.name, ext, saved, plan.rangesOf(p), stage[@intCast(p.off)..][0..@intCast(p.len)]);
++        r.phase_scatter += write.nowNs() - ts;
++        bytes += disk[i];
++    }
++    return bytes;
+ }
+ 
+ /// Whether a family refused what a file holds (words that differ, of another world or layout; a size or range unfit).
+diff --git a/zig/src/core/rows_store.zig b/zig/src/core/rows_store.zig
+index 3c8fd8b..e582f30 100644
+--- a/zig/src/core/rows_store.zig
++++ b/zig/src/core/rows_store.zig
+@@ -76,6 +76,8 @@ pub const Options = struct {
+ pub fn attach(gpa: Allocator, store: *pc.Store, o: Options) !*Rows {
+     const r = try Rows.open(gpa, store.family, o);
+     r.staging_bytes = @max(o.staging_bytes, @min(write.coldCharge(r, o.longest) catch 0, store.budget)); // unpriced: the floor
++    // the read stage for the longest state, faulted in now: a first read after a start then spends no ~0.5 s on it
++    if (o.longest > 0) if (r.staged(r.blankBytes(o.longest) + (64 << 20))) |s| @memset(s, 0) else |_| {};
+     store.disk = r;
+     if (o.slots) |n| store.most = n;
+     return r;
+@@ -105,6 +107,10 @@ pub const Rows = struct {
+     stage: file.Stage = &.{},
+     clock: u64 = 0,
+     read_rate: f64 = 2e9, // bytes a second, measured as states are read
++    // the last synchronous read's phases (its log line): its staging buffer, waiting on its readers, scattering
++    phase_stage: i128 = 0,
++    phase_wait: i128 = 0,
++    phase_scatter: i128 = 0,
+     prefill_rate: f64 = 0, // the family's prompt tokens a second (0: none measured yet)
+     counts: Counts = .{},
+     turn: u64 = 0, // bytes written since the last report line
+diff --git a/zig/src/families/flashnext/cuda_disk.zig b/zig/src/families/flashnext/cuda_disk.zig
+index 1a03e4e..88ee559 100644
+--- a/zig/src/families/flashnext/cuda_disk.zig
++++ b/zig/src/families/flashnext/cuda_disk.zig
+@@ -99,14 +99,18 @@ pub fn View(comptime F: type) type {
+             F.snap_drop(c, st);
+         }
+ 
+-        /// A buffer for `at` tokens (plus the head's rows if drafting), in pinned host memory if the cache is there.
++        /// A buffer for `at` tokens (plus the head's rows if drafting), in pinned host memory if the cache is there: a
++        /// spare pinned buffer of the pool's when one holds it (pinning 1.7 GiB anew costs ~0.45 s of a disk read).
+         pub fn blank(c: *Target, at: u32) !*State {
+             const head = keepsHead(c);
+             const st = try c.gpa.create(snap.Snap);
+             errdefer c.gpa.destroy(st);
+             const n = snap.bytes(at, head, .full);
+             st.* = .{ .buf = .{ .d = c.engine.driver, .ptr = 0, .len = 0 }, .at = at, .history = .{ 0, 0 }, .head = head };
+-            if (c.snap_host) st.host = try cuda.HostBuffer.alloc(c.engine.driver, n) else st.buf = try cuda.DeviceBuffer.alloc(c.engine.driver, n);
++            if (c.snap_host) {
++                const pooled = if (c.host_pool) |*p| p.take(n) else null;
++                st.host = pooled orelse try cuda.HostBuffer.alloc(c.engine.driver, @import("cuda_host_snaps.zig").rounded(n));
++            } else st.buf = try cuda.DeviceBuffer.alloc(c.engine.driver, n);
+             return st;
+         }
+ 
+diff --git a/zig/src/families/flashnext/cuda_lanes_snap.zig b/zig/src/families/flashnext/cuda_lanes_snap.zig
+index bcdccbd..d02d60b 100644
+--- a/zig/src/families/flashnext/cuda_lanes_snap.zig
++++ b/zig/src/families/flashnext/cuda_lanes_snap.zig
+@@ -82,11 +82,17 @@ pub fn Snaps(comptime Cuda: type) type {
+             return if (comptime @typeInfo(T) == .@"struct" and @hasField(T, "has_head")) d.has_head else true;
+         }
+ 
+-        /// Kept states from now on in pinned host memory (`host`), else on the device; set once, before any save.
++        /// Kept states from now on in pinned host memory (`host`), else on the device; set once, before any save. A
++        /// state for the whole window is pinned ahead on the pool's helper, so the first save or disk read after a start
++        /// takes it instead of pinning ~2 GiB on the request's path (~1 s at 100k tokens).
+         pub fn place(ptr: *anyopaque, host: bool) void {
+             const self = of(ptr);
+             self.snap_host = host;
+-            if (host and self.host_pool == null) self.host_pool = .{ .gpa = self.gpa, .pinner = .{ .ptr = self, .pin = pin, .unpin = unpin } };
++            if (host and self.host_pool == null) {
++                self.host_pool = .{ .gpa = self.gpa, .pinner = .{ .ptr = self, .pin = pin, .unpin = unpin } };
++                self.host_pool.?.saved(@intCast(windowBytes(ptr, self.context)), 0);
++                self.host_pool.?.trim(std.math.maxInt(u64));
++            }
+             // the two-card split: the session saves, restores and drops this rank's states with the same pool
+             if (host) if (self.ranks) |r| {
+                 r.host_pool = &self.host_pool.?;
+diff --git a/zig/src/server/fields.zig b/zig/src/server/fields.zig
+index b63c5f9..88f1621 100644
+--- a/zig/src/server/fields.zig
++++ b/zig/src/server/fields.zig
+@@ -36,13 +36,20 @@ pub fn requireObject(cx: *Cx, v: Value) errors.Refused!void {
+ 
+ pub const Stops = struct { ignore_eos: bool = false, strings: []const []const u8 = &.{} };
+ 
+-/// ``stop_options``: ignore_eos must be a bool when present; stop a string, a list of them, or null.
++/// ``stop_options``: ignore_eos must be a bool when present; stop a string, a list of them, or null. ``min_tokens`` at
++/// or past ``max_tokens`` (vLLM's field, as benches send it to force a reply's whole length) ignores EOS likewise; a
++/// smaller ``min_tokens`` is not honored.
+ pub fn stopOptions(cx: *Cx, fields: Value) errors.Refused!Stops {
+     var out: Stops = .{};
+     if (fields.get("ignore_eos")) |ignore| {
+         if (ignore != .bool) return cx.refuse("ignore_eos must be a boolean");
+         out.ignore_eos = ignore.bool;
+     }
++    if (fields.get("min_tokens")) |least| if (fields.get("max_tokens")) |most| if (least == .int and most == .int) {
++        const lo = std.fmt.parseInt(i64, least.int, 10) catch 0;
++        const hi = std.fmt.parseInt(i64, most.int, 10) catch 0;
++        if (lo > 0 and lo >= hi) out.ignore_eos = true;
++    };
+     const stops = fields.field("stop") orelse return out;
+     if (stops == .string) {
+         if (stops.string.len == 0) return cx.refuse("stop must be a nonempty string, a list of nonempty strings, or null");
+-- 
+2.43.0
+
