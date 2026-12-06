@@ -6,8 +6,25 @@ RTX PRO 6000. Both quants evaluated by the same tool on identical token rows.
 
 | | File size | GPU-weight bits |
 |---|---|---|
-| **FITQ tf2 (TensorFold)** | 105.82 GB | experts 3.10 bpw, attention/shared/router 8-bit, head 8-bit; 51.2B-param n-gram table 8-bit in host RAM |
+| **FITQ tf2 (TensorFold)** | 105.82 GB | GPTware's calibrated LDLQ conversion: routed experts t3/t3p5 at 3.10 bpw; attention/shared/head 8-bit; router BF16; 51.2B-param n-gram table 8-bit in host RAM |
 | **EXL3 3.18bpw_h6_ng8 (GPTware V3)** | 106.49 GB | 3.22 bpw all quantized layers, head 6-bit, n-gram 8-bit |
+
+## Provenance of the FITQ tf2 file
+
+The evaluated file `Qwen3.8-Flash-Next-FITQ.fitq` (105,788,142,016 bytes, SHA-256
+`49e60efb8e3e053c9e06f1e1a3f81bd7fe9ddd5a131e3152b3a25e66500a1254`) is GPTware's own calibrated LDLQ
+conversion (activation-Hessian calibration, LDLQ back order, 16-column blocks, damping 0.01; experts t3 in
+layers 4–43 and MTP, t3p5 in layers 0–3 and 44–47). Checked tensor by tensor against the converter outputs:
+
+| Converter output | Tensors | Match in the shipped file |
+|---|---|---|
+| decoder layers 0–47 | 74,999 | all byte-identical |
+| MTP experts | 1,537 | all byte-identical |
+| globals (embeddings, head, vision) | 385 | all byte-identical |
+| n-gram table (128 shards) | 128 | rebuilt from BF16 as 8-bit rows (`int8row`); this format has no calibration step |
+
+The recipe fields in the `.fitq` header (`encoder`, `sweeps`, `effort`, `packed_code`, `converter`) are
+packing-tool defaults, not the conversion settings.
 
 ## 1. KL divergence and perplexity vs BF16 (`qbench.py`, wikitext-2 test, 40 rows × 2048 tokens = 81,920 scored positions, plain RoPE)
 

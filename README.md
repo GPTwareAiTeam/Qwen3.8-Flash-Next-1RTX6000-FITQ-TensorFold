@@ -6,7 +6,7 @@
   <a href="https://github.com/Morrowmake/fitq" target="_blank" rel="noopener noreferrer"><img src="https://img.shields.io/badge/FITQ%20Format-Spec%20%26%20Vectors-D97706?style=for-the-badge" alt="FITQ Format Specification" height="28" /></a>
 </p>
 
-Dockerized serving recipe for the **FITQ tf2 (TensorFold)** pack of Qwen3.8-Flash-Next, **[`GPTware/Qwen3.8-Flash-Next-FITQ-3.21bpw`](https://huggingface.co/GPTware/Qwen3.8-Flash-Next-FITQ-3.21bpw)** (`Qwen3.8-Flash-Next-FITQ.fitq`, `105.79 GB`; `3.21 bpw` decoder layers with an 8-bit head, routed experts `3.10 bpw`), with the standalone **[`Morrowmake/Qwen3.8-Flash-Next-DFlash2-FITQ-6.00bpw-Morrowmake`](https://huggingface.co/Morrowmake/Qwen3.8-Flash-Next-DFlash2-FITQ-6.00bpw-Morrowmake)** drafter on a single `96 GB` RTX PRO 6000 Blackwell (Max-Q tested) using `--tp 1 --vision` and **TensorFold 1.3.7** (`420bd93fbe` + [`patches/`](patches/)).
+Dockerized serving recipe for **FITQ tf2: GPTware's calibrated LDLQ conversion** of Qwen3.8-Flash-Next, **[`GPTware/Qwen3.8-Flash-Next-FITQ-3.21bpw`](https://huggingface.co/GPTware/Qwen3.8-Flash-Next-FITQ-3.21bpw)** (`Qwen3.8-Flash-Next-FITQ.fitq`, `105.79 GB`; routed experts t3/t3p5 at `3.10 bpw`, 8-bit attention/shared/head; see [How the quant was made](#how-the-quant-was-made)), with the standalone **[`Morrowmake/Qwen3.8-Flash-Next-DFlash2-FITQ-6.00bpw-Morrowmake`](https://huggingface.co/Morrowmake/Qwen3.8-Flash-Next-DFlash2-FITQ-6.00bpw-Morrowmake)** drafter on a single `96 GB` RTX PRO 6000 Blackwell (Max-Q tested) using `--tp 1 --vision` and **TensorFold 1.3.7** (`420bd93fbe` + [`patches/`](patches/)).
 
 Built on Morrowmake's [FITQ format](https://github.com/Morrowmake/fitq) and [2× CMP 170HX TensorFold recipe](https://github.com/Morrowmake/Qwen3.8-Flash-Next-2x170HX-TensorFold); see [Credits](#credits). The same model in EXL3 `3.18bpw_h6_ng8` on the same GPU: [`GPTwareAiTeam/Qwen3.8-Flash-Next-1RTX6000-EXL3`](https://github.com/GPTwareAiTeam/Qwen3.8-Flash-Next-1RTX6000-EXL3).
 
@@ -44,7 +44,22 @@ curl -s http://127.0.0.1:8000/v1/chat/completions -H 'Content-Type: application/
 - Linux host with Docker and the NVIDIA Container Toolkit (`--gpus`)
 - `1× 96 GB` RTX PRO 6000 Blackwell (`sm_120`); weights use `~57.5 GiB`, the rest is KV/workspace
 - `>= 64 GB` free host RAM (the 8-bit n-gram table is locked in host RAM; the container runs with `--ulimit memlock=-1`), plus the prompt-cache budget (`PROMPT_CACHE_GIB`, default `128`)
-- `>= 18 GB` free disk under Docker root for the image build + `~107 GB` for checkpoints
+- `>= 18 GB` free disk under Docker root for the image build + `~107 GB` for checkpoints (FITQ tf2: GPTware's calibrated LDLQ conversion, experts t3/t3p5 at `3.10 bpw`, 8-bit attention/shared/head, `105.79 GB`)
+
+### How the quant was made
+
+FITQ tf2 is GPTware's own calibrated conversion of the BF16 checkpoint, made with GPTware's in-house FITQ converter (about 30 GPU hours).
+
+- **Calibration:** activation Hessians captured on calibration text (mean second moment, damped by `0.01 ×` the mean diagonal).
+- **Rounding:** LDLQ block error feedback on the input side, back order, 16-column blocks, damping `0.01`.
+- **Routed experts, t3 (`3.0 bpw`):** layers 4–43 and the MTP layer. Layers 4–6 use the exact a3 encoder configuration, layers 7–43 the fast a3 encoder (config 23); unit scale `1.0×`.
+- **Routed experts, t3p5 (`3.5 bpw`):** layers 0–3 and 44–47 (the first and last four), planned encoder (config 3), unit scale `1.02×`.
+- **Scales:** fp16 per-row RMS initialisation.
+- **Other weights:** attention, shared experts and head at 8-bit (`plain8`); embeddings and the vision tower 8-bit per-row (`int8row`); router, norms and small tensors kept exact in BF16.
+- **N-gram table** (`51.2B` params): 8-bit rows (`int8row`) built from BF16; this format has no calibration step. It stays in host RAM.
+- **Sizes:** routed experts average `3.10 bpw`; all GPU weights `3.35 bpw` (`53.9 GB`).
+
+The recipe fields in the `.fitq` file header (`encoder`, `sweeps`, `effort`, `packed_code`, `converter`) are defaults written by the packing tools, not the conversion settings; the per-tensor codes in the header and the recipe above are authoritative.
 
 ---
 
@@ -83,6 +98,8 @@ All kernel patches `0011`–`0026` are greedy bit-exact against the `0001`–`00
 ## Quality
 
 ### Against the original BF16 checkpoint (exllamav3 `eval/qbench.py`, wikitext-2, 40 × 2048 tokens)
+
+These numbers measure this calibrated FITQ tf2 build (the same file, SHA-256 `49e60efb…a1254`).
 
 | Model | Size | PPL | KLD mean | KLD median | KLD p90 |
 |---|---|---|---|---|---|
@@ -172,9 +189,11 @@ Measurement-only switch (not set by the recipe): `TF_FLASHNEXT_LOGPROBS=1` retur
 
 ## Credits
 
-- **[Morrowmake](https://github.com/Morrowmake)**: the [FITQ format, reference decoders and converter](https://github.com/Morrowmake/fitq), the FITQ kernels in TensorFold, patches `0001`–`0010`, the DFlash2 drafter, and the [2× CMP 170HX recipe](https://github.com/Morrowmake/Qwen3.8-Flash-Next-2x170HX-TensorFold) whose scripts this recipe adapts to one card.
-- **[TensorFold](https://github.com/ashhart/TensorFold)**: the serving engine (upstream `420bd93`).
-- **GPTware**: the one-card `sm_120` port (patches `0011`–`0026`), the FITQ tf2 pack, and the benchmarks in [`bench/results/`](bench/results/).
+- **Qwen3.8-Flash-Next**: Qwen team, Alibaba.
+- **[Morrowmake](https://x.com/Morrowmake)**: the [FITQ format and reference decoders](https://github.com/Morrowmake/fitq), the FITQ kernels in TensorFold, patches `0001`–`0010`, the DFlash2 FITQ drafter, and the [2× CMP 170HX recipe](https://github.com/Morrowmake/Qwen3.8-Flash-Next-2x170HX-TensorFold) whose scripts this recipe adapts to one card.
+- **[TensorFold](https://github.com/ashhart/TensorFold)** by Ash Hart ([@tensorfold_dev](https://x.com/tensorfold_dev)): the serving engine (upstream `420bd93`).
+- **EXL3 3.18bpw_h6_ng8** comparison quant: [turboderp](https://huggingface.co/turboderp/Qwen3.8-Flash-Next-exl3/tree/3.18bpw_h6_ng8), served with GPTware V3 (exllamav3 + TabbyAPI).
+- **GPTware**: the FITQ tf2 conversion, the one-card `sm_120` port (patches `0011`–`0026`), and the benchmarks in [`bench/results/`](bench/results/).
 
 ---
 
