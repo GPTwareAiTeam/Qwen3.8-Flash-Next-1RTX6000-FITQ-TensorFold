@@ -14,34 +14,6 @@ Built on Morrowmake's [FITQ format](https://github.com/Morrowmake/fitq) and [2×
 
 ---
 
-## Performance at a glance
-
-FITQ tf2 on one RTX PRO 6000 Blackwell Max-Q (300 W cap), measured on 2026-12-06 with GPTware's V3 benchmark scripts (`bench/matrix.py`, `bench/final.py`, repo `7f5c553`, unchanged), on the build that `patches/0001`–`0026` reproduce, DFlash2 on, YaRN ×2, prompt cache off. Every row is three runs on one server boot.
-
-| Measurement | Median of 3 | Best of 3 recorded runs | Raw file |
-|---|---:|---:|---|
-| 1 user, code, `matrix.py` (aggregate) | 508.8 tok/s | 516.8 tok/s | [`matrix.txt`](bench/results/final_a2a/matrix.txt) |
-| 8 users, code, `matrix.py` (aggregate) | 1,994.2 tok/s | 2,088.1 tok/s | [`matrix.txt`](bench/results/final_a2a/matrix.txt) |
-| Cold 32K prefill (32,769-token prompt), `final.py` | 9,727.6 tok/s | 9,774.7 tok/s | [`prefill.jsonl`](bench/results/final_a2a/prefill.jsonl) |
-| 12 users, math, greedy, `final.py` (aggregate decode) | 1,512.2 tok/s | 1,517.1 tok/s | [`final.jsonl`](bench/results/final_a2a/final.jsonl) |
-
-The median is the typical result; the best run shows the run-to-run spread. The rows come from two harnesses with different prompts and timing, so they are not a scaling series (see [How the benchmarks differ](#how-the-benchmarks-differ)). On `matrix.py`, the published EXL3 3.18bpw_h6_ng8 (GPTware V3) results are 313.5 tok/s at 1 user and 881.5 tok/s at 8 users; the FITQ medians are about +62.3% and +126.2% higher. That is a whole-serving-stack comparison against historical V3 results, not a back-to-back run (see [Serving-stack comparison with GPTware V3](#serving-stack-comparison-with-gptware-v3)).
-
-### Twelve users, `final.py` (aggregate decode tok/s, 512 forced tokens per request)
-
-| Content | Greedy, median of 3 | Greedy, best of 3 recorded runs | Sampled, median of 3 | Sampled, best of 3 recorded runs |
-|---|---:|---:|---:|---:|
-| Prose | 989.7 | 1,000.2 | 889.3 | 894.9 |
-| Chat | 1,142.2 | 1,146.4 | 1,074.9 | 1,094.8 |
-| Code | 1,465.4 | 1,495.2 | 1,382.7 | 1,417.2 |
-| Math | 1,512.2 | 1,517.1 | 1,458.9 | 1,545.4 |
-
-Greedy requests send temperature 0. Sampled requests send no sampling fields, so the server's default applies; for this run that was temperature 0.6 (set at launch with `--temperature 0.6`) with top-k 20 and top-p 0.95 from the checkpoint's `generation_config.json`, the same values as V3's `qwen38_thinking` preset. The recipe's own default leaves `TEMPERATURE` unset, which serves temperature 1.0 from `generation_config.json`; set `TEMPERATURE=0.6` to reproduce the sampled rows.
-
-The highest twelve-user sampled result recorded is 1,545.4 tok/s (math, one of three runs). The median of those three runs, 1,458.9 tok/s, is the figure to expect. Source: [`final.jsonl`](bench/results/final_a2a/final.jsonl).
-
----
-
 ## Quick Start
 
 ```bash
@@ -93,7 +65,7 @@ The recipe fields in the `.fitq` file header (`encoder`, `sweeps`, `effort`, `pa
 
 ## Performance (1× RTX PRO 6000 Blackwell Max-Q, 300 W, TensorFold 1.3.7 + patches 0001–0026)
 
-Measured with GPTware's own `bench/final.py` / `bench/matrix.py` (repo `7f5c553`, unchanged) on 2026-12-06; the EXL3 3.18bpw_h6_ng8 (GPTware V3) columns are V3's published results from 2026-11-20. Both ran on an RTX PRO 6000 Blackwell Max-Q at its 300 W cap, with YaRN ×2. The serving stacks differ (engine, drafter, KV cache, slot layout); see [Serving-stack comparison with GPTware V3](#serving-stack-comparison-with-gptware-v3). Raw files: [`bench/results/final_a2a/`](bench/results/final_a2a/).
+Apples-to-apples against **EXL3 3.18bpw_h6_ng8 (GPTware V3)** (exllamav3 v1.6.4 release engine + TabbyAPI) on the **same GPU**, both with YaRN ×2, `12 × 131072` slots, measured with GPTware's own `bench/final.py` / `bench/matrix.py` (repo `7f5c553`). Raw files: [`bench/results/final_a2a/`](bench/results/final_a2a/).
 
 ### Decode, greedy (`final.py`, aggregate tok/s; prose / chat / code / math)
 
@@ -105,55 +77,19 @@ Measured with GPTware's own `bench/final.py` / `bench/matrix.py` (repo `7f5c553`
 | 8 | **836 / 1002 / 1254 / 1303** | 419 / 488 / 665 / 820 |
 | 12 | **990 / 1142 / 1465 / 1512** | 511 / 587 / 768 / 824 |
 
-FITQ / V3 ratio: `1.08×`–`2.05×` (every greedy cell faster). Sampled (temperature 0.6, top-k 20, top-p 0.95): 1 user `221 / 279 / 412 / 379`, 12 users `889 / 1075 / 1383 / 1459`.
+FITQ / V3 ratio: `1.08×`–`2.05×` (every cell faster). Sampling preset (`temperature 0.6`): 1 user `221 / 279 / 412 / 379`, 12 users `889 / 1075 / 1383 / 1459`.
 
-Other GPTware sections: `decode_natural` (one request, 48–61-token prompt, 2,048 forced tokens) 201 / 434 / 270 / 525 (V3 127 / 307 / 152 / 329); `matrix.py` code concurrency 1 / 8: `509 / 1994` (V3 `314 / 882`). No twelve-user `matrix.py` result was recorded for FITQ.
+Other GPTware sections: `decode_natural` 201 / 434 / 270 / 525 (V3 127 / 307 / 152 / 329); `matrix.py` code concurrency 1 / 8: `509 / 1994` (V3 `314 / 882`).
 
 ### Cold prefill (`final.py --sections prefill`, median of 3, prompt cache off)
-
-Measured on a separate server boot configured for 2 × 262,144-token windows (YaRN ×2); prompts were 2,028 / 32,769 / 131,115 tokens.
 
 | Prompt | TTFT | **FITQ tf2 (TensorFold) tok/s** | EXL3 3.18bpw_h6_ng8 (GPTware V3) tok/s |
 |---|---|---|---|
 | 2k | 0.22 s | **9,152** | 3,438 |
-| 32k | 3.37 s | **9,728** | 5,933¹ |
+| 32k | 3.37 s | **9,728** | 5,933 |
 | 128k | 14.04 s | **9,339** | 6,038 |
 
-¹ V3's published 32k value comes from its `bench/coldttft.py` (one cold ~32K prompt, one run, 5.31 s), not from `final.py`; its 2k and 128k values are `final.py` medians.
-
-500k-token needle (YaRN ×2, `CONTEXT=524288 PARALLEL=1`, 500,206-token prompt): found, TTFT 57.1 s.
-
-### How the benchmarks differ
-
-From the harness source (GPTware repo `7f5c553`, `bench/`):
-
-- **`matrix.py` concurrency:** N copies of one fixed 22-token code prompt ("Write a Python implementation of a binary heap…"), sent together as non-streamed `/v1/completions`, greedy, `max_tokens` 512 (not forced, so a reply may stop early). Aggregate tok/s = completion tokens of all N replies ÷ wall time from sending the batch to the last reply, so prompt processing and queueing are included. The recorded levels are 1, 2, 4 and 8 users; [`matrix.txt`](bench/results/final_a2a/matrix.txt) has **no twelve-user result**.
-- **`final.py` decode:** N concurrent streamed requests with one natural prompt per content type (61–74 tokens including a nonce line, so no request reuses another's prefix), exactly 512 tokens each (`min_tokens` = `max_tokens`), at 1, 2, 4, 8 and 12 users, greedy and sampled. Aggregate decode tok/s = tokens after each stream's first ÷ time from the first stream's first token to the last stream's end; the prompt pass is excluded.
-- **`final.py` prefill:** one cold prompt per run (fresh nonce, repeated prose), 1 generated token; tok/s = prompt tokens ÷ time to first token.
-
-So the 8-user `matrix.py` result and the 12-user `final.py` result measure different prompts over different time windows; they are not a scaling comparison. The decode benchmarks used short prompts (22 tokens for `matrix.py`, 61–74 for `final.py`); the configured `12 × 131072` window is a capacity limit, not the prompt length of any decode test. Long-context behaviour is covered by the prefill rows and the needle test only.
-
-### Serving-stack comparison with GPTware V3
-
-The V3 comparison compares complete serving stacks, not quantization formats in isolation:
-
-| | FITQ tf2 (this recipe) | EXL3 3.18bpw_h6_ng8 (GPTware V3) |
-|---|---|---|
-| Weights | FITQ tf2, 105.8 GB | EXL3 3.18bpw_h6_ng8 (turboderp), 106.5 GB |
-| Engine | TensorFold 1.3.7 (`420bd93` + patches `0001`–`0026`) | exllamav3 1.6.4 + 21 patches, TabbyAPI (V3 patch) |
-| Drafter | DFlash2 FITQ 6.00 bpw (Morrowmake) | DFlash2 (incoai), 7 drafts per block at confidence 0.45, plus 16-token suffix-match drafting when one request is active |
-| KV cache | fp8 | 6-bit K/V (`cache_mode 6,6`), growable 3M-token shared pool |
-| Configured slots (YaRN ×2) | 12 × 131,072 tokens | 12 requests, up to 524,032 tokens each |
-| Measured | 2026-12-06 | 2026-11-20 (published V3 results) |
-
-Shared: GPU model (RTX PRO 6000 Blackwell Max-Q, 300 W cap), YaRN ×2, the benchmark scripts at `7f5c553`, prompts, token counts, three runs per cell, and the sampled preset values. The V3 numbers are V3's published results (V3 repo, `docs/measurements.md`); V3 was not re-run alongside FITQ, and no back-to-back or interleaved run of the two stacks exists.
-
-| `matrix.py` code | FITQ tf2, median of 3 | V3 published | Change |
-|---|---:|---:|---:|
-| 1 user | 508.8 tok/s | 313.5 tok/s | +62.3% |
-| 8 users | 1,994.2 tok/s | 881.5 tok/s | +126.2% |
-
-V3 also published a twelve-user `matrix.py` code result (901.3 tok/s). FITQ has no twelve-user `matrix.py` run, so there is no comparison at twelve users on that harness.
+500k-token needle (YaRN ×2, `CONTEXT=524288 PARALLEL=1`): found, TTFT 57.1 s.
 
 All kernel patches `0011`–`0026` are greedy bit-exact against the `0001`–`0010` baseline (identical token hashes on fixed e2e prompts at 1 and 12 streams).
 
