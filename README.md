@@ -10,7 +10,7 @@ Dockerized serving recipe for **FITQ tf2: GPTware's calibrated LDLQ conversion**
 
 Built on Morrowmake's [FITQ format](https://github.com/Morrowmake/fitq) and [2× CMP 170HX TensorFold recipe](https://github.com/Morrowmake/Qwen3.8-Flash-Next-2x170HX-TensorFold); see [Credits](#credits). The same model in EXL3 `3.18bpw_h6_ng8` on the same GPU: [`GPTwareAiTeam/Qwen3.8-Flash-Next-1RTX6000-EXL3`](https://github.com/GPTwareAiTeam/Qwen3.8-Flash-Next-1RTX6000-EXL3).
 
-> **Model download:** `MODEL_REPO` (`GPTware/Qwen3.8-Flash-Next-FITQ-3.21bpw`) is not published yet. Until it is, place `Qwen3.8-Flash-Next-FITQ.fitq` in `MODEL_DIR` yourself (SHA-256 `49e60efb8e3e053c9e06f1e1a3f81bd7fe9ddd5a131e3152b3a25e66500a1254`, checked by `prepare.sh`).
+> **Model download:** [`GPTware/Qwen3.8-Flash-Next-FITQ-3.21bpw`](https://huggingface.co/GPTware/Qwen3.8-Flash-Next-FITQ-3.21bpw) (`105.79 GB`; SHA-256 `49e60efb8e3e053c9e06f1e1a3f81bd7fe9ddd5a131e3152b3a25e66500a1254`, checked by `prepare.sh`). `./scripts/fetch.sh` downloads it, resumable; or point `MODEL_DIR` at an existing copy.
 
 ---
 
